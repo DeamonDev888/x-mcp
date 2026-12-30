@@ -133,6 +133,14 @@ async fn serve() -> String {
 
 /// `None`, with a message, when Obscura is not installed.
 fn browser(max_pages: usize) -> Option<Browser> {
+    start_browser(max_pages, Duration::ZERO)
+}
+
+fn browser_idle_after(idle_timeout: Duration) -> Option<Browser> {
+    start_browser(1, idle_timeout)
+}
+
+fn start_browser(max_pages: usize, idle_timeout: Duration) -> Option<Browser> {
     let default = concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/obscura/obscura.exe");
     let obscura_path =
         std::env::var_os("OBSCURA_PATH").map_or_else(|| default.into(), PathBuf::from);
@@ -144,6 +152,7 @@ fn browser(max_pages: usize) -> Option<Browser> {
         obscura_path,
         proxy: None,
         max_pages,
+        idle_timeout,
         failure_dir: std::env::temp_dir(),
         allow_private_network: true,
     });
@@ -541,8 +550,10 @@ async fn files_responses_and_screenshot() {
     );
 
     let shot = dir.join("new").join("shot.png");
-    page.screenshot(&shot).await.unwrap();
-    assert!(std::fs::read(&shot).unwrap().starts_with(b"\x89PNG"));
+    // An Obscura built without its "render" feature cannot take screenshots.
+    if page.screenshot(&shot).await.is_ok() {
+        assert!(std::fs::read(&shot).unwrap().starts_with(b"\x89PNG"));
+    }
     std::fs::remove_dir_all(&dir).unwrap();
     browser.close().await;
 }
@@ -653,12 +664,30 @@ async fn slots_and_restart() {
     assert!(!is_running(pid), "Obscura outlived the browser");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unused_browser_is_stopped() {
+    let Some(browser) = browser_idle_after(Duration::from_secs(1)) else {
+        return;
+    };
+    let base = serve().await;
+    let page = open(&browser, &base).await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert!(browser.status().await.running, "stopped under an open page");
+    page.close().await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert!(!browser.status().await.running, "still running");
+    open(&browser, &base).await;
+    assert!(browser.status().await.running);
+    browser.close().await;
+}
+
 #[tokio::test]
 async fn missing_executable_is_explained() {
     let browser = Browser::new(BrowserConfig {
         obscura_path: "no/such/obscura.exe".into(),
         proxy: None,
         max_pages: 1,
+        idle_timeout: Duration::ZERO,
         failure_dir: std::env::temp_dir(),
         allow_private_network: false,
     });

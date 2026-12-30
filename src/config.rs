@@ -43,6 +43,9 @@ pub struct BrowserConfig {
     pub obscura_path: PathBuf,
     pub proxy: Option<String>,
     pub max_pages: usize,
+    /// The browser is stopped after this long without a page; zero: never.
+    /// X_BROWSER_IDLE_TIMEOUT_SECS, default 300.
+    pub idle_timeout: Duration,
     /// Where screenshots of failed posts are written.
     pub failure_dir: PathBuf,
     /// Tests only: permit loopback pages.
@@ -147,6 +150,7 @@ impl Config {
                 obscura_path,
                 proxy: vars.get("OBSCURA_PROXY").map(str::to_owned),
                 max_pages,
+                idle_timeout: Duration::from_secs(vars.number("X_BROWSER_IDLE_TIMEOUT_SECS", 300)?),
                 failure_dir: root.join("failures"),
                 allow_private_network: false,
             },

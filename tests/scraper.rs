@@ -67,6 +67,7 @@ impl Fixture {
             obscura_path: Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/obscura/obscura.exe"),
             proxy: None,
             max_pages: 1,
+            idle_timeout: Duration::ZERO,
             failure_dir: failures.clone(),
             allow_private_network: true,
         });

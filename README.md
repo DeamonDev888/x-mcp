@@ -7,6 +7,10 @@ servi par la bibliothèque `litemcp`.
 > Automatiser X peut enfreindre ses conditions d'utilisation et mener à une restriction du compte.
 > Ce serveur n'utilise aucune technique de dissimulation. Les publications sont réelles et immédiates.
 
+## Décision : pas d'API officielle
+
+Ce projet ne passe jamais par l'API officielle de X. Ne pas la proposer ni l'ajouter.
+
 ## Démarrer
 
 Il faut :
@@ -91,6 +95,7 @@ dans `.env.example`.
 | `x_auth_status` | `verify?` (false) |
 | `x_auth_login`, `x_auth_logout` | |
 | `x_scrape_status` | |
+| `x_browser_control` | `action` : `start`, `stop` ou `restart` |
 | `scrape_x_search` | `query`, `limit?` (10), `save_to_db?` (false) |
 | `scrape_x_profile` | `username`, `limit?`, `save_to_db?` |
 | `scrape_x_list` | `list_id`, `limit?`, `save_to_db?` |
@@ -108,6 +113,19 @@ dans `.env.example`.
 | `like_x_tweet`, `unlike_x_tweet` | `tweet_id` |
 | `retweet_x_tweet`, `unretweet_x_tweet` | `tweet_id` |
 | `follow_x_user`, `unfollow_x_user` | `username` |
+
+X est trop lourd pour l'Obscura 0.3.0 publié : la rédaction s'y fige. Ce serveur a été essayé avec la
+version de développement (commit `d7f03a4`) compilée **sans** `--features render` :
+
+```
+cargo build --release -p obscura-cli --bins
+```
+
+Copiez `obscura` et `obscura-worker` dans `vendor/obscura/`. Sans ce moteur de rendu, une publication
+échouée laisse le texte de la page au lieu d'une capture d'écran.
+
+Obscura démarre au premier besoin et s'arrête après 5 minutes sans usage
+(`X_BROWSER_IDLE_TIMEOUT_SECS`). `x_browser_control` permet de le redémarrer s'il ne répond plus.
 
 La ressource `x://status` donne le même contenu que `x_scrape_status`.
 
@@ -133,7 +151,7 @@ Les tests n'agissent jamais sur X.
 
 ### Différences avec la version TypeScript
 
-- Les 15 outils gardent leurs noms, paramètres et valeurs par défaut ; trois outils de session s'ajoutent.
+- Les outils d'origine gardent leurs noms, paramètres et valeurs par défaut ; des outils de lecture, d'interaction, de session et de contrôle du navigateur s'ajoutent.
 - La connexion se fait dans une fenêtre : `X_EMAIL` et `X_PASSWORD` ne servent plus.
 - Un échec est signalé comme tel (`isError`) avec sa cause. Un paramètre inconnu est refusé.
 - `limit` est ramené entre 1 et 100 ; les réponses et citations sont limitées à 280 caractères.

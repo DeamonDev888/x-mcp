@@ -274,6 +274,7 @@ fn the_catalogue_matches_the_typescript_server() {
         ("follow_x_user", vec!["username:string"]),
         ("unfollow_x_user", vec!["username:string"]),
         ("x_scrape_status", vec![]),
+        ("x_browser_control", vec!["action:string"]),
         // New in this version.
         ("x_auth_status", vec!["verify=false:boolean"]),
         ("x_auth_login", vec![]),

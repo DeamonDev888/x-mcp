@@ -1,4 +1,5 @@
 //! Argument checks made before a page is opened.
+use crate::scraper::split_content;
 use anyhow::{Result, ensure};
 use std::path::Path;
 
@@ -48,11 +49,13 @@ pub fn usernames(values: &[String]) -> Result<Vec<String>> {
         .collect()
 }
 
+/// Measured as X does, so that an accepted text is never split into a thread.
 pub fn tweet(content: &str) -> Result<&str> {
     let length = text("content", content)?.chars().count();
     ensure!(
-        length <= MAX_TWEET_CHARS,
-        "tweet trop long : {length} caractères, maximum {MAX_TWEET_CHARS}"
+        split_content(content).len() == 1,
+        "tweet trop long : {length} caractères, maximum {MAX_TWEET_CHARS} (un lien compte 23, un \
+         caractère CJK ou un emoji 2)"
     );
     Ok(content)
 }
@@ -86,6 +89,8 @@ mod tests {
         assert!(tweet(&"é".repeat(280)).is_ok());
         assert!(tweet(&"e".repeat(281)).is_err());
         assert!(tweet(" \n").is_err());
+        assert!(tweet(&"漢".repeat(140)).is_ok());
+        assert!(tweet(&"漢".repeat(141)).is_err());
     }
 
     #[test]

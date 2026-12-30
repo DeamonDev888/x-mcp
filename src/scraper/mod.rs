@@ -8,6 +8,7 @@ mod interactions;
 mod js;
 mod lists;
 mod posts;
+pub(crate) use posts::split_content;
 mod read;
 
 use crate::auth::{AuthError, AuthState};

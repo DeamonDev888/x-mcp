@@ -123,10 +123,15 @@ impl XScraper {
 
         let field = [Sel::css(r#"input[name="name"]"#)];
         let field = self
-            .expect_first("champ du nom de la liste", secs(15), &field)
+            .expect_first("champ du nom de la liste", secs(45), &field)
             .await?;
         self.refuse_cookies().await?;
         field.fill(name).await?;
+        // A page still starting up may reset what was just written.
+        self.pause(2000, 3000).await;
+        if field.call::<String>("el => el.value", Value::Null).await? != name {
+            field.fill(name).await?;
+        }
         if !description.is_empty() {
             let field = self.page.find(r#"textarea[name="description"]"#).await?;
             field
@@ -167,24 +172,12 @@ impl XScraper {
         }
     }
 
+    /// Opened directly: X reads `/i/lists` as the lists of a user named "i", which stays empty.
     async fn open_list_form(&self) -> Result<()> {
-        let create = [
-            r#"a[href*="/lists/create"]"#,
-            r#"[aria-label="Create a new List"]"#,
-            r#"[aria-label="Create list"]"#,
-            r#"[aria-label="Créer une liste"]"#,
-            r#"[data-testid="createListRef"]"#,
-        ]
-        .map(Sel::css);
-        self.goto("/i/lists").await?;
-        self.pause(2000, 4000).await;
-        self.dismiss_overlays().await?;
-        if let Some(link) = self.poll(secs(8), || self.page.find_first(&create)).await? {
-            return link.click().await;
-        }
-        self.check_session().await?;
         self.goto("/i/lists/create").await?;
         self.pause(2000, 3000).await;
+        self.dismiss_overlays().await?;
+        self.check_session().await?;
         if self
             .page
             .url()

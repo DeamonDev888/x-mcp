@@ -1,7 +1,11 @@
 //! Server status, as a tool and as the `x://status` resource.
-use super::{Registrar, XTools, read_only, run::success};
+use super::{Registrar, XTools, adds, read_only, run::success};
 use crate::auth::AuthState;
-use litemcp::{protocol::CallToolResult, zod};
+use anyhow::bail;
+use litemcp::{
+    protocol::CallToolResult,
+    zod::{self, describe},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -10,7 +14,28 @@ use tokio_util::sync::CancellationToken;
 #[derive(Deserialize)]
 struct NoParams {}
 
+#[derive(Deserialize)]
+struct ControlParams {
+    action: String,
+}
+
+const INSTALL_GUIDE: &str = "Installez Obscura depuis \
+    https://github.com/h4ckf0r0day/obscura/releases dans vendor/obscura/, ou indiquez son chemin \
+    dans OBSCURA_PATH.";
+
 pub fn register(registrar: Registrar) -> Registrar {
+    let registrar = registrar.tool(
+        "x_browser_control",
+        adds("Contrôler le navigateur", false).open_world(false),
+        "Démarre, arrête ou redémarre le navigateur Obscura. Il démarre seul au besoin : utilisez \
+         « restart » quand des pages ne répondent plus. « stop » et « restart » interrompent les \
+         appels en cours ; après une écriture interrompue, vérifiez sur X.",
+        zod::object().field(
+            "action",
+            describe("« start », « stop » ou « restart »", zod::string()),
+        ),
+        XTools::x_browser_control,
+    );
     registrar.tool(
         "x_scrape_status",
         read_only("État du serveur").open_world(false),
@@ -24,6 +49,23 @@ pub fn register(registrar: Registrar) -> Registrar {
 impl XTools {
     async fn x_scrape_status(&self, _: NoParams, _: &CancellationToken) -> CallToolResult {
         success(&self.status().await)
+    }
+
+    async fn x_browser_control(&self, p: ControlParams, _: &CancellationToken) -> CallToolResult {
+        let result = async {
+            let action = p.action.as_str();
+            if !["start", "stop", "restart"].contains(&action) {
+                bail!("action inconnue : {action:?} (start, stop ou restart)");
+            }
+            if action != "start" {
+                self.browser.close().await;
+            }
+            if action != "stop" {
+                self.browser.start().await?;
+            }
+            Ok(json!({ "success": true, "action": action, "browser": self.browser.status().await }))
+        };
+        self.respond("x_browser_control", result.await)
     }
 
     /// What can be told without starting the browser. Contains no secret.
@@ -43,6 +85,8 @@ impl XTools {
             "session_configured": auth.state != AuthState::NotConfigured,
             "auth": auth,
             "obscura_found": self.obscura_found(),
+            "obscura_install": (!self.obscura_found()).then_some(INSTALL_GUIDE),
+            "browser": self.browser.status().await,
             "tools_loaded": [
                 "ScraperTools", "ListManagementTools", "PostTools", "InteractionTools", "AuthTools",
             ],

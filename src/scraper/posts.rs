@@ -23,7 +23,7 @@ fn char_weight(c: char) -> usize {
 }
 
 /// Splits text that is too long for one post into parts numbered " (1/3)".
-fn split_content(content: &str) -> Vec<String> {
+pub(crate) fn split_content(content: &str) -> Vec<String> {
     const POST: usize = 280;
     /// Leaves room for the numbering.
     const PART: usize = 265;
@@ -166,13 +166,13 @@ impl XScraper {
     /// with the same test ids.
     async fn composer(&self) -> Result<Element> {
         let started = Instant::now();
-        self.expect("fenêtre de rédaction", secs(15), || async move {
+        self.expect("fenêtre de rédaction", secs(45), || async move {
             for dialog in self.page.find_all(r#"[role="dialog"]"#).await? {
                 if first_in(&dialog, TEXTAREA).await?.is_some() {
                     return Ok(Some(dialog));
                 }
             }
-            if started.elapsed() > secs(3) && self.page.find(TEXTAREA).await?.is_some() {
+            if started.elapsed() > secs(10) && self.page.find(TEXTAREA).await?.is_some() {
                 return self.body().await.map(Some);
             }
             Ok(None)
@@ -225,7 +225,7 @@ impl XScraper {
             .await?;
         let expected = &squash(content);
         let held = self
-            .poll(secs(3), || async move {
+            .poll(secs(15), || async move {
                 let text: String = area.call(js::TEXT, Value::Null).await?;
                 Ok((squash(&text) == *expected).then_some(()))
             })
@@ -340,15 +340,27 @@ impl XScraper {
         }
     }
 
+    /// A screenshot, or the page's text where Obscura was built without rendering.
     async fn save_failure(&self) -> Option<PathBuf> {
-        let path = self.failure_dir.join(format!(
-            "FAILED_REAL_SOURCE_{}.png",
-            Utc::now().timestamp_millis()
-        ));
-        match self.page.screenshot(&path).await {
+        let name = format!("FAILED_REAL_SOURCE_{}", Utc::now().timestamp_millis());
+        let image = self.failure_dir.join(format!("{name}.png"));
+        let Err(no_image) = self.page.screenshot(&image).await else {
+            return Some(image);
+        };
+        let path = self.failure_dir.join(format!("{name}.txt"));
+        let saved = async {
+            let text: String = self
+                .page
+                .call("() => document.body.textContent", Value::Null)
+                .await?;
+            std::fs::create_dir_all(&self.failure_dir)?;
+            std::fs::write(&path, text)?;
+            anyhow::Ok(())
+        };
+        match saved.await {
             Ok(()) => Some(path),
             Err(e) => {
-                tracing::warn!("capture d'échec impossible : {e:#}");
+                tracing::warn!("capture d'échec impossible : {no_image:#} ; texte : {e:#}");
                 None
             }
         }

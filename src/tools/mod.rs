@@ -24,7 +24,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-pub const EXPECTED_TOOL_COUNT: usize = 25;
+pub const EXPECTED_TOOL_COUNT: usize = 26;
 pub const STATUS_URI: &str = "x://status";
 
 /// An unreachable database must not hold up a call.

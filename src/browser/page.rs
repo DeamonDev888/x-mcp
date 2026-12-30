@@ -1,5 +1,8 @@
 //! One browser tab. The API covers only what the scraper needs.
-use super::cdp::{Cdp, CdpError, Event};
+use super::{
+    Slot,
+    cdp::{Cdp, CdpError, Event},
+};
 use crate::auth::SessionCookies;
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -7,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::Path, time::Duration};
 use tokio::{
-    sync::{OwnedSemaphorePermit, mpsc::UnboundedReceiver, oneshot},
+    sync::{mpsc::UnboundedReceiver, oneshot},
     time::{Instant, sleep, sleep_until, timeout_at},
 };
 use zeroize::Zeroizing;
@@ -55,7 +58,11 @@ const FILL: &str = "(el, value) => {
     el.dispatchEvent(new Event('change', { bubbles: true }));
 }";
 
+// An Obscura built without layout gives hidden elements a size too, hence the walk up.
 const IS_VISIBLE: &str = "el => {
+    for (let node = el; node instanceof Element; node = node.parentElement) {
+        if (getComputedStyle(node).display === 'none') return false;
+    }
     const r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
 }";
@@ -111,7 +118,7 @@ struct Session {
 pub struct Page {
     session: Session,
     cookie_domain: String,
-    _slot: OwnedSemaphorePermit,
+    _slot: Slot,
 }
 
 /// A handle to a DOM node (CDP remote object).
@@ -229,7 +236,7 @@ impl Page {
     /// The page owns `cdp`: dropping it, here on error too, closes the connection.
     pub(super) async fn open(
         cdp: Cdp,
-        slot: OwnedSemaphorePermit,
+        slot: Slot,
         cookies: Option<&SessionCookies>,
         cookie_domain: String,
     ) -> Result<Self> {
