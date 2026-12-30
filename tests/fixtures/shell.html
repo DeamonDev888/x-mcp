@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>{{title}}</title>
+<style>button, a, [role=button], [role=checkbox], [role=menuitem] { display: inline-block; min-width: 20px; min-height: 20px } article, [contenteditable] { min-height: 60px }</style>
+<script>
+const scenario = "{{scenario}}";
+const hit = (name) => fetch('/event/' + name, { method: 'POST' });
+const toast = (html) => document.body.insertAdjacentHTML('beforeend', `<div data-testid="toast">${html}</div>`);
+</script></head>
+<body>{{nav}}<main>{{content}}</main></body></html>

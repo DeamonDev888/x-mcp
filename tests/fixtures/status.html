@@ -1,0 +1,27 @@
+<div id="tweets"></div>
+<script>
+// The requested tweet sits between its parent and a reply, all with the same buttons.
+const wanted = location.pathname.split('/').pop();
+for (const id of ['111', wanted, '333']) tweets.insertAdjacentHTML('beforeend', `<article data-testid="tweet" data-id="${id}">
+  <div data-testid="tweetText">Text</div><a href="/someone/status/${id}"><time datetime="2024-01-02T03:04:05.000Z">1h</time></a>
+  <button data-testid="reply">0</button><button data-testid="retweet">0</button><button data-testid="like">0</button></article>`);
+const toggle = (button, testid) => {
+  const before = button.dataset.testid;
+  if (scenario === 'refused') toast('Too many requests, try later');
+  if (scenario !== 'ignored') button.dataset.testid = testid;
+  if (scenario === 'refused') setTimeout(() => { button.dataset.testid = before; }, 50);
+};
+tweets.addEventListener('click', (event) => {
+  const button = event.target.closest('button'), id = button?.closest('article').dataset.id;
+  if (!button) return;
+  const kind = button.dataset.testid;
+  if (kind === 'reply') { hit('reply-' + id); openComposer(); }
+  if (kind === 'like') { hit('like-' + id); toggle(button, 'unlike'); }
+  if (kind === 'unlike') hit('unlike-' + id);
+  if (kind === 'retweet') {
+    document.body.insertAdjacentHTML('beforeend', `<div role="menu" id="menu"><div role="menuitem" data-testid="retweetConfirm">Repost</div><a role="menuitem" id="quote">Quote</a></div>`);
+    menu.firstElementChild.onclick = () => { hit('retweet-' + id); toggle(button, 'unretweet'); menu.remove(); };
+    quote.onclick = () => { hit('quote-' + id); menu.remove(); openComposer(); };
+  }
+});
+</script>

@@ -1,0 +1,141 @@
+# x-mcp
+
+Serveur MCP pour X (Twitter), écrit en Rust. Il lit des tweets, gère des listes et publie, à travers
+le navigateur sans interface [Obscura](https://github.com/h4ckf0r0day/obscura). Le protocole MCP est
+servi par la bibliothèque `litemcp`.
+
+> Automatiser X peut enfreindre ses conditions d'utilisation et mener à une restriction du compte.
+> Ce serveur n'utilise aucune technique de dissimulation. Les publications sont réelles et immédiates.
+
+## Démarrer
+
+Il faut :
+
+- Rust 1.89 ou plus récent (`litemcp` 0.13.0 est résolu automatiquement depuis crates.io) ;
+- ou installez directement avec `cargo install litemcp-x`, ou téléchargez le binaire Windows / Linux / macOS depuis les *Releases* GitHub ;
+- Obscura v0.3.0 : téléchargez `obscura-x86_64-windows.zip` depuis les
+  [versions publiées](https://github.com/h4ckf0r0day/obscura/releases) et extrayez-le dans
+  `vendor/obscura/` ;
+- Chrome ou Edge, seulement pour la fenêtre de connexion ;
+- PostgreSQL avec pgvector, facultatif, pour enregistrer les tweets.
+
+```
+copy .env.example .env
+bin\launch.bat
+```
+
+Le script compile le programme s'il n'existe pas encore, puis sert sur `http://localhost:3142/mcp`.
+Après une modification du code, recompilez avec `cargo build --release`.
+
+## Se connecter à X
+
+```
+bin\launch.bat login
+```
+
+Une fenêtre s'ouvre : connectez-vous vous-même, elle se ferme ensuite. Vous pouvez aussi demander à
+l'assistant « connecte-moi à X » ; il appelle alors `x_auth_login`. Le programme ne voit jamais le mot
+de passe. La session est chiffrée dans `session.dat`. N'envoyez jamais vos cookies ni votre mot de
+passe dans une conversation.
+
+| Commande | Effet |
+|---|---|
+| `x-mcp login` | Se connecter et attendre le résultat |
+| `x-mcp status` | État de la configuration et dernier état connu de la session |
+| `x-mcp status --verify` | Idem, en vérifiant la session auprès de X |
+| `x-mcp logout` | Supprimer la session de cette machine (pas des autres appareils) |
+| `x-mcp import-cookies` | Sans fenêtre possible : saisir `auth_token` et `ct0`, copiés de votre navigateur |
+
+Ces deux cookies valent un mot de passe : ne les partagez pas et ne les ajoutez jamais à Git. Les
+variables `X_AUTH_TOKEN` et `X_CT0` restent acceptées, mais ne servent qu'en l'absence de
+`session.dat`.
+
+### Si la session tombe
+
+1. L'outil en cours échoue avec `"status": "auth_required"` et la marche à suivre. Rien n'a été publié.
+2. La fenêtre de connexion s'ouvre d'elle-même, une seule fois (`X_AUTO_LOGIN=false` pour l'éviter).
+3. Une fois connecté, relancez la demande. Il est inutile de redémarrer le serveur, même après un
+   `x-mcp login` lancé dans un autre terminal.
+
+En attendant, `scrape_x_profile` continue sans session, avec les tweets que X montre à un visiteur.
+
+| État (`auth_state`) | Cause | Que faire |
+|---|---|---|
+| `not_configured` | Aucune session enregistrée | `x-mcp login` |
+| `unverified` | Session enregistrée, pas encore utilisée | Rien, ou `x-mcp status --verify` |
+| `active` | Tout va bien | Rien |
+| `expired` | X a déconnecté la session | `x-mcp login` |
+| `locked` | X demande une vérification du compte | `x-mcp login`, puis terminer la vérification dans la fenêtre |
+| `suspended` | Compte suspendu | Contacter le support de X |
+| `rate_limited` | Trop de requêtes | Attendre, puis espacer les appels |
+
+## Client MCP
+
+```json
+{ "mcpServers": { "x": { "type": "http", "url": "http://localhost:3142/mcp" } } }
+```
+
+Avec Claude Code : `claude mcp add --transport http x http://localhost:3142/mcp`
+
+Le serveur n'écoute que sur la machine locale. Pour l'ouvrir au réseau (`FASTMCP_HOST`), il faut définir
+`MCP_BEARER_TOKEN` (24 caractères au moins), que le client envoie dans l'en-tête
+`Authorization: Bearer …`. La liaison n'est pas chiffrée : passez par un tunnel ou un proxy TLS.
+
+Le serveur se signale à MCP Control ; `--no-announce` l'en empêche. Les autres réglages sont décrits
+dans `.env.example`.
+
+## Outils
+
+| Outil | Paramètres (`?` = facultatif) |
+|---|---|
+| `x_auth_status` | `verify?` (false) |
+| `x_auth_login`, `x_auth_logout` | |
+| `x_scrape_status` | |
+| `scrape_x_search` | `query`, `limit?` (10), `save_to_db?` (false) |
+| `scrape_x_profile` | `username`, `limit?`, `save_to_db?` |
+| `scrape_x_list` | `list_id`, `limit?`, `save_to_db?` |
+| `scrape_x_tweet` | `tweet_id`, `limit?` (10), `save_to_db?` (false) — lit le tweet, son fil parent (`ancestors`) et ses commentaires (`replies`), et permet de descendre dans les réponses imbriquées |
+| `scrape_x_home` | `limit?` (10), `save_to_db?` (false) — fil d'accueil `/home` |
+| `scrape_x_notifications` | `limit?` (10), `mentions_only?` (true), `save_to_db?` (false) |
+| `list_user_lists` | |
+| `create_x_list` | `name`, `description?`, `private?` (false) |
+| `delete_x_list` | `list_id` |
+| `add_user_to_x_list` | `username`, `list_identifier` |
+| `bulk_add_users_to_x_list` | `usernames` (20 au maximum), `list_identifier` |
+| `post_x_tweet` | `content`, `media_path?` |
+| `reply_to_x_tweet`, `quote_x_tweet` | `tweet_id`, `content` |
+| `delete_x_tweet` | `tweet_id` |
+| `like_x_tweet`, `unlike_x_tweet` | `tweet_id` |
+| `retweet_x_tweet`, `unretweet_x_tweet` | `tweet_id` |
+| `follow_x_user`, `unfollow_x_user` | `username` |
+
+La ressource `x://status` donne le même contenu que `x_scrape_status`.
+
+Si un outil d'écriture dépasse son délai, il le dit : l'action a pu aboutir, vérifiez sur X avant de
+recommencer.
+
+## Développement
+
+```
+cargo test
+```
+
+Les tests n'agissent jamais sur X.
+
+| Fichiers | Rôle |
+|---|---|
+| `src/server.rs` | Transport HTTP, sécurité, arrêt |
+| `src/tools/` | Outils MCP, un fichier par domaine ; `run.rs` gère délais, pages et session |
+| `src/auth/` | Connexion, stockage chiffré et état de la session |
+| `src/scraper/` | Tout ce qui dépend des pages de X |
+| `src/browser/` | Processus Obscura et client CDP |
+| `src/enhancer.rs`, `src/vectors.rs`, `src/db.rs` | Enrichissement et stockage des tweets |
+
+### Différences avec la version TypeScript
+
+- Les 15 outils gardent leurs noms, paramètres et valeurs par défaut ; trois outils de session s'ajoutent.
+- La connexion se fait dans une fenêtre : `X_EMAIL` et `X_PASSWORD` ne servent plus.
+- Un échec est signalé comme tel (`isError`) avec sa cause. Un paramètre inconnu est refusé.
+- `limit` est ramené entre 1 et 100 ; les réponses et citations sont limitées à 280 caractères.
+- Sans base de données, les tweets sont renvoyés quand même, avec `saved_to_db: false` et `db_error`.
+- Si le port est occupé, le serveur le signale au lieu d'arrêter l'autre programme.

@@ -1,0 +1,584 @@
+//! The scraper against local pages that imitate X. Needs vendor/obscura/obscura.exe.
+use axum::{
+    Router,
+    extract::{Path as UrlPath, State},
+    http::{StatusCode, Uri},
+    response::{Html, IntoResponse, Redirect, Response},
+    routing::post,
+};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use x_mcp::{
+    auth::{AuthError, AuthState},
+    browser::Browser,
+    config::BrowserConfig,
+    scraper::XScraper,
+};
+
+/// A browser per test would be heavy with every test at once.
+static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+struct Site {
+    scenario: &'static str,
+    events: Mutex<Vec<String>>,
+}
+
+struct Fixture {
+    site: Arc<Site>,
+    browser: Browser,
+    x: XScraper,
+    failures: PathBuf,
+    base: String,
+    _slot: tokio::sync::SemaphorePermit<'static>,
+}
+
+impl Fixture {
+    async fn new(scenario: &'static str) -> Self {
+        let site = Arc::new(Site {
+            scenario,
+            events: Mutex::default(),
+        });
+        let app = Router::new()
+            .route(
+                "/event/{name}",
+                post(
+                    |State(site): State<Arc<Site>>, UrlPath(name): UrlPath<String>| async move {
+                        site.events.lock().unwrap().push(name);
+                    },
+                ),
+            )
+            .fallback(page)
+            .with_state(site.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        Self::at(site, base).await
+    }
+
+    async fn at(site: Arc<Site>, base: String) -> Self {
+        let slot = SLOTS.acquire().await.unwrap();
+        let port = base.rsplit(':').next().unwrap();
+        let failures =
+            std::env::temp_dir().join(format!("x-mcp-scraper-{}-{port}", std::process::id()));
+        let browser = Browser::new(BrowserConfig {
+            obscura_path: Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/obscura/obscura.exe"),
+            proxy: None,
+            max_pages: 1,
+            failure_dir: failures.clone(),
+            allow_private_network: true,
+        });
+        let page = browser.new_page(None).await.unwrap();
+        let x = XScraper::new(page, Some("me".into()), failures.clone()).for_tests(
+            &base,
+            0.1,
+            Duration::from_secs(4),
+        );
+        Self {
+            site,
+            browser,
+            x,
+            failures,
+            base,
+            _slot: slot,
+        }
+    }
+
+    fn events(&self) -> Vec<String> {
+        self.site.events.lock().unwrap().clone()
+    }
+
+    async fn done(self) {
+        self.x.close().await;
+        self.browser.close().await;
+        let _ = std::fs::remove_dir_all(&self.failures);
+    }
+}
+
+async fn page(State(site): State<Arc<Site>>, uri: Uri) -> Response {
+    let scenario = site.scenario;
+    let signed_out = scenario == "signed-out";
+    let segments: Vec<&str> = uri.path().split('/').filter(|s| !s.is_empty()).collect();
+    let login = include_str!("fixtures/login.html");
+    let status = concat!(
+        include_str!("fixtures/status.html"),
+        include_str!("fixtures/composer.html")
+    );
+    let mut signed_in = !signed_out;
+    let content = match segments[..] {
+        ["e.svg"] => {
+            return (
+                [("content-type", "image/svg+xml")],
+                "<svg xmlns='http://www.w3.org/2000/svg'/>",
+            )
+                .into_response();
+        }
+        [] | ["login"] => {
+            signed_in = false;
+            login
+        }
+        ["home"] => match scenario {
+            "signed-out" => return Redirect::to("/").into_response(),
+            "locked" => return Redirect::to("/account/access").into_response(),
+            "suspended" => "<div>Your account is suspended</div>",
+            "rate-limited" => {
+                return (StatusCode::TOO_MANY_REQUESTS, Html("Rate limit exceeded"))
+                    .into_response();
+            }
+            "maintenance" => return Html("<p>Back soon. Log in later.</p>").into_response(),
+            "server-error" => {
+                return (StatusCode::BAD_GATEWAY, Html("<h1>502 Bad Gateway</h1>")).into_response();
+            }
+            // Words alone must not be taken for a state of the session.
+            "misleading" => {
+                "<article data-testid='tweet'><p>Your account is suspended</p><p>Rate limit exceeded</p></article>"
+            }
+            _ => "<h1>Home</h1>",
+        },
+        ["account", "access"] => {
+            signed_in = false;
+            "<h1>Your account has been locked.</h1><button>Start</button>"
+        }
+        ["search"] if uri.query() != Some("q=rust%20%26%20caf%C3%A9&f=live") => "wrong query",
+        ["search"] if scenario == "empty" => {
+            "<div data-testid='emptyState'>No results for \"rust\"</div>"
+        }
+        ["search"] => include_str!("fixtures/timeline.html"),
+        ["i", "lists", "10"] => include_str!("fixtures/timeline.html"),
+        ["i", "web", "status", _] if scenario == "logout-midway" => {
+            return Redirect::to("/login").into_response();
+        }
+        ["i", "web", "status", _] if scenario == "public-page" => {
+            signed_in = false;
+            concat!(
+                "<a href='/login'>Log in</a>",
+                include_str!("fixtures/status.html"),
+                include_str!("fixtures/composer.html")
+            )
+        }
+        ["i", "web", "status", _] => status,
+        ["compose", "post"] => include_str!("fixtures/composer.html"),
+        ["me", "lists"] | ["i", "lists"] => include_str!("fixtures/lists.html"),
+        ["i", "api", ..] => {
+            let lists = r#"{"data":{"lists":[{"id_str":"42","name":"Crypto","mode":"Private","member_count":7},{"id_str":"43","name":"Crypto FR","mode":"Public"}]}}"#;
+            return ([("content-type", "application/json")], lists).into_response();
+        }
+        ["i", "lists", "create"] => include_str!("fixtures/create_list.html"),
+        ["i", "lists", "77", "info"] => return Redirect::to("/i/lists/78/info").into_response(),
+        ["i", "lists", _, "info"] => include_str!("fixtures/list_info.html"),
+        ["i", "lists", ..] => "<h1>List</h1>",
+        ["NASA"] => include_str!("fixtures/signed_out_profile.html"),
+        ["ghost"] => "<div>This account doesn’t exist</div><div>Try searching for another.</div>",
+        ["banned"] => "<div>Account suspended</div>",
+        ["broken"] => "<div>Something went wrong. Try reloading.</div>",
+        ["quiet"] => "<div>0 posts</div>",
+        ["walled"] => return Redirect::to("/login").into_response(),
+        ["robots"] => return Html("<title>Just a moment...</title>").into_response(),
+        ["two"] if scenario == "batch-logout" => return Redirect::to("/login").into_response(),
+        [_] => include_str!("fixtures/profile.html"),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let html = include_str!("fixtures/shell.html")
+        .replace(
+            "{{nav}}",
+            if signed_in {
+                include_str!("fixtures/nav.html")
+            } else {
+                ""
+            },
+        )
+        .replace("{{content}}", content)
+        .replace("{{title}}", "Fixture / X")
+        .replace("{{scenario}}", scenario)
+        .replace("{{user}}", segments.first().unwrap_or(&""));
+    Html(html).into_response()
+}
+
+fn auth_state<T>(result: anyhow::Result<T>) -> Option<AuthState> {
+    let error = result.err().expect("an error was expected");
+    error.downcast_ref::<AuthError>().map(|e| e.state)
+}
+
+/// Message of an error that must not allow the caller to repeat the operation.
+#[track_caller]
+fn plain_error<T>(result: anyhow::Result<T>) -> String {
+    let error = result.err().expect("an error was expected");
+    assert!(!error.is::<AuthError>(), "unexpected AuthError: {error:#}");
+    format!("{error:#}")
+}
+
+// Session
+
+#[tokio::test]
+async fn session_active() {
+    for scenario in ["", "misleading"] {
+        let f = Fixture::new(scenario).await;
+        assert_eq!(
+            f.x.auth_state().await.unwrap(),
+            (AuthState::Active, Some("me".into())),
+            "{scenario}"
+        );
+        f.done().await;
+    }
+}
+
+#[tokio::test]
+async fn session_problems() {
+    for (scenario, expected) in [
+        ("signed-out", AuthState::Expired),
+        ("locked", AuthState::Locked),
+        ("suspended", AuthState::Suspended),
+        ("rate-limited", AuthState::RateLimited),
+    ] {
+        let f = Fixture::new(scenario).await;
+        assert_eq!(
+            f.x.auth_state().await.unwrap(),
+            (expected, None),
+            "{scenario}"
+        );
+        assert_eq!(
+            auth_state(f.x.like("222").await),
+            Some(expected),
+            "{scenario}"
+        );
+        assert_eq!(
+            auth_state(f.x.search("rust", 5).await),
+            Some(expected),
+            "{scenario}"
+        );
+        assert!(f.events().is_empty());
+        f.done().await;
+    }
+}
+
+#[tokio::test]
+async fn unrecognised_pages_are_not_expired() {
+    for scenario in ["maintenance", "server-error"] {
+        let f = Fixture::new(scenario).await;
+        plain_error(f.x.auth_state().await);
+        f.done().await;
+    }
+}
+
+#[tokio::test]
+async fn network_failure_is_not_expired() {
+    // Bound, then dropped: nothing listens there any more.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let site = Arc::new(Site {
+        scenario: "",
+        events: Mutex::default(),
+    });
+    let f = Fixture::at(site, format!("http://127.0.0.1:{port}")).await;
+    plain_error(f.x.auth_state().await);
+    plain_error(f.x.send_tweet("hello", None).await);
+    f.done().await;
+}
+
+#[tokio::test]
+async fn signed_out_midway() {
+    // Redirected to the login page, or shown the public version of the tweet.
+    for scenario in ["logout-midway", "public-page"] {
+        let f = Fixture::new(scenario).await;
+        assert_eq!(
+            auth_state(f.x.like("222").await),
+            Some(AuthState::Expired),
+            "{scenario}"
+        );
+        assert_eq!(
+            auth_state(f.x.retweet("222").await),
+            Some(AuthState::Expired),
+            "{scenario}"
+        );
+        assert_eq!(
+            auth_state(f.x.reply("222", "hello").await),
+            Some(AuthState::Expired),
+            "{scenario}"
+        );
+        assert!(f.events().is_empty(), "{:?}", f.events());
+        f.done().await;
+    }
+}
+
+// Reading
+
+#[tokio::test]
+async fn timeline_scrolls_and_deduplicates() {
+    let f = Fixture::new("").await;
+    let all = f.x.search("rust & café", 50).await.unwrap().tweets;
+    let handles: Vec<_> = all.iter().map(|t| t.author_handle.clone()).collect();
+    assert_eq!(
+        handles,
+        (0..9).map(|i| format!("user{i}")).collect::<Vec<_>>()
+    );
+    assert_eq!(all[4].author_name, "User 4 🚀");
+    assert_eq!(all[4].content, "Tweet 4 🔥");
+    assert_eq!(
+        all[4].timestamp.as_deref(),
+        Some("2024-01-02T03:04:04.000Z")
+    );
+    assert_eq!(
+        all[4].url,
+        format!("{}/user4/status/1541815603606036414", f.base)
+    );
+    assert!(
+        all[4]
+            .author_avatar
+            .as_deref()
+            .unwrap()
+            .contains("profile_images/4/")
+    );
+
+    let list = f.x.list_timeline("10", 5).await.unwrap();
+    assert_eq!(list.tweets.len(), 5);
+    assert_eq!(list.title, "Fixture / X");
+    f.done().await;
+}
+
+#[tokio::test]
+async fn signed_out_profile() {
+    let f = Fixture::new("signed-out").await;
+    let tweets = f.x.profile("@NASA", 5).await.unwrap().tweets;
+    assert_eq!(tweets.len(), 1, "the post without text is skipped");
+    let tweet = &tweets[0];
+    assert_eq!(tweet.id, "2138009661886365950");
+    assert_eq!(tweet.author_name, "NASA Official");
+    assert_eq!(tweet.content, "Shine bright, baby stars. 🌟\nBy @NASAWebb");
+    assert_eq!(
+        tweet.media,
+        ["https://pbs.twimg.com/media/Abc?format=jpg&name=large"]
+    );
+    assert!(tweet.author_avatar.is_some());
+    assert!(tweet.timestamp.is_some());
+    f.done().await;
+}
+
+#[tokio::test]
+async fn empty_is_not_an_error_but_failures_are() {
+    let f = Fixture::new("empty").await;
+    assert!(
+        f.x.search("rust & café", 5)
+            .await
+            .unwrap()
+            .tweets
+            .is_empty()
+    );
+    assert!(f.x.profile("quiet", 5).await.unwrap().tweets.is_empty());
+    assert!(plain_error(f.x.profile("ghost", 5).await).contains("introuvable"));
+    assert!(plain_error(f.x.profile("banned", 5).await).contains("suspendu"));
+    assert!(plain_error(f.x.profile("broken", 5).await).contains("charger"));
+    assert!(plain_error(f.x.profile("robots", 5).await).contains("vérification"));
+    assert_eq!(
+        auth_state(f.x.profile("walled", 5).await),
+        Some(AuthState::Expired)
+    );
+    f.done().await;
+}
+
+// Posting
+
+#[tokio::test]
+async fn post_is_clicked_exactly_once() {
+    let f = Fixture::new("").await;
+    let url =
+        f.x.send_tweet("Bonjour à tous 🚀\nligne 2 #rust", None)
+            .await
+            .unwrap();
+    assert_eq!(url, format!("{}/me/status/2000000000000000001", f.base));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(f.events(), ["post"]);
+    f.done().await;
+}
+
+#[tokio::test]
+async fn no_toast_means_unknown_state() {
+    let f = Fixture::new("no-toast").await;
+    let error = plain_error(f.x.send_tweet("hello", None).await);
+    assert!(
+        error.contains("état inconnu") && error.contains("avant de réessayer"),
+        "{error}"
+    );
+    assert_eq!(f.events(), ["post"]);
+    assert_eq!(
+        std::fs::read_dir(&f.failures).unwrap().count(),
+        1,
+        "screenshot"
+    );
+    f.done().await;
+}
+
+#[tokio::test]
+async fn logout_after_the_click_is_not_an_auth_error() {
+    let f = Fixture::new("logout-on-post").await;
+    let error = plain_error(f.x.send_tweet("hello", None).await);
+    assert!(error.contains("état inconnu"), "{error}");
+    assert_eq!(f.events(), ["post"]);
+    f.done().await;
+}
+
+#[tokio::test]
+async fn duplicate_post() {
+    let f = Fixture::new("duplicate").await;
+    let error = plain_error(f.x.send_tweet("hello", None).await);
+    assert!(error.contains("doublon"), "{error}");
+    f.done().await;
+}
+
+#[tokio::test]
+async fn threads() {
+    let text = "mot ".repeat(100);
+    let f = Fixture::new("").await;
+    let url = f.x.send_tweet(text.trim(), None).await.unwrap();
+    assert!(url.ends_with("/2000000000000000001"));
+    // The second part answers the first.
+    assert_eq!(f.events(), ["post", "reply-2000000000000000001", "post"]);
+    f.done().await;
+
+    let f = Fixture::new("thread-breaks").await;
+    let error = plain_error(f.x.send_tweet(text.trim(), None).await);
+    assert!(
+        error.contains("partie 2/2") && error.contains("/me/status/2000000000000000001"),
+        "{error}"
+    );
+    f.done().await;
+}
+
+#[tokio::test]
+async fn media() {
+    let image = std::env::temp_dir().join(format!("x-mcp-media-{}.png", std::process::id()));
+    std::fs::write(&image, b"\x89PNG\r\n\x1a\n").unwrap();
+
+    let f = Fixture::new("").await;
+    plain_error(
+        f.x.send_tweet("hello", Some(Path::new("nowhere.png")))
+            .await,
+    );
+    assert!(f.events().is_empty());
+    f.x.send_tweet("hello", Some(&image)).await.unwrap();
+    assert_eq!(f.events(), ["media", "post"]);
+    f.done().await;
+
+    let f = Fixture::new("no-preview").await;
+    let error = plain_error(f.x.send_tweet("hello", Some(&image)).await);
+    assert!(error.contains("aperçu"), "{error}");
+    assert_eq!(f.events(), ["media"]);
+    f.done().await;
+    let _ = std::fs::remove_file(image);
+}
+
+#[tokio::test]
+async fn reply_and_quote_target_the_right_tweet() {
+    let f = Fixture::new("").await;
+    f.x.reply("222", "hello").await.unwrap();
+    f.x.quote("222", "hello").await.unwrap();
+    assert_eq!(f.events(), ["reply-222", "post", "quote-222", "post"]);
+    f.done().await;
+}
+
+// Interactions
+
+#[tokio::test]
+async fn like_retweet_follow() {
+    let f = Fixture::new("").await;
+    f.x.like("222").await.unwrap();
+    f.x.retweet("222").await.unwrap();
+    f.x.follow("@alice").await.unwrap();
+    assert_eq!(f.events(), ["like-222", "retweet-222", "follow"]);
+    f.done().await;
+}
+
+#[tokio::test]
+async fn unconfirmed_interactions_fail() {
+    let f = Fixture::new("ignored").await;
+    assert!(plain_error(f.x.like("222").await).contains("non confirmé"));
+    assert!(plain_error(f.x.retweet("222").await).contains("non confirmé"));
+    assert!(plain_error(f.x.follow("alice").await).contains("non confirmé"));
+    assert_eq!(f.events(), ["like-222", "retweet-222", "follow"]);
+    f.done().await;
+
+    // The page shows the new state, then takes it back.
+    let f = Fixture::new("refused").await;
+    assert!(plain_error(f.x.like("222").await).contains("Too many requests"));
+    f.done().await;
+}
+
+// Lists
+
+#[tokio::test]
+async fn reads_lists() {
+    let f = Fixture::new("").await;
+    let lists = f.x.user_lists().await.unwrap();
+    let names: Vec<_> = lists
+        .iter()
+        .map(|l| (l.id.as_str(), l.name.as_str()))
+        .collect();
+    assert_eq!(names, [("42", "Crypto"), ("43", "Crypto FR")]);
+    f.done().await;
+}
+
+#[tokio::test]
+async fn creates_and_deletes_lists() {
+    let f = Fixture::new("").await;
+    assert_eq!(f.x.create_list("Test", "about", true).await.unwrap(), "555");
+    f.x.delete_list("42").await.unwrap();
+    // The page of another list came up.
+    assert!(plain_error(f.x.delete_list("77").await).contains("rien n'a été supprimé"));
+    assert_eq!(f.events(), ["create-Test-about-true", "delete-42"]);
+    f.done().await;
+
+    let f = Fixture::new("ignored").await;
+    assert!(plain_error(f.x.create_list("Test", "", false).await).contains("état inconnu"));
+    assert!(plain_error(f.x.delete_list("42").await).contains("état inconnu"));
+    f.done().await;
+}
+
+#[tokio::test]
+async fn adds_to_the_exact_list() {
+    for scenario in ["", "no-save"] {
+        let f = Fixture::new(scenario).await;
+        f.x.add_user_to_list("alice", "crypto").await.unwrap();
+        f.x.add_user_to_list("bob", "42").await.unwrap();
+        assert!(plain_error(f.x.add_user_to_list("carol", "Cryp").await).contains("absente"));
+        assert_eq!(
+            f.events(),
+            ["add-alice-Crypto", "add-bob-Crypto"],
+            "{scenario}"
+        );
+        f.done().await;
+    }
+}
+
+#[tokio::test]
+async fn batches() {
+    let users = ["one", "two", "three", "four"].map(String::from);
+    for (scenario, added, failed) in [
+        ("batch-refused", vec!["one", "three", "four"], vec!["two"]),
+        ("batch-limited", vec!["one", "two"], vec!["three", "four"]),
+        ("batch-logout", vec!["one"], vec!["two", "three", "four"]),
+    ] {
+        let f = Fixture::new(scenario).await;
+        let result = f.x.bulk_add_users(&users, "News").await.unwrap();
+        assert_eq!(
+            (result.added, result.failed),
+            (
+                added.into_iter().map(String::from).collect(),
+                failed.into_iter().map(String::from).collect()
+            ),
+            "{scenario}"
+        );
+        f.done().await;
+    }
+
+    // Nobody was processed yet: the caller may recover the session and start again.
+    let f = Fixture::new("batch-logout").await;
+    assert_eq!(
+        auth_state(f.x.bulk_add_users(&users[1..], "News").await),
+        Some(AuthState::Expired)
+    );
+    f.done().await;
+}

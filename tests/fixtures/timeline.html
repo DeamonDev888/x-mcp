@@ -1,0 +1,17 @@
+<div id="feed" style="height: 6000px"></div>
+<script>
+const total = 9, feed = document.getElementById('feed');
+let next = 0;
+// Like X's virtual list: earlier tweets leave the DOM, with one kept in common.
+const more = () => {
+  if (next >= total) return;
+  while (feed.children.length > 1) feed.firstElementChild.remove();
+  for (let n = 0; n < 3; n++, next++) feed.insertAdjacentHTML('beforeend', `<article data-testid="tweet">
+    <div data-testid="Tweet-User-Avatar"><a href="/user${next}"><img src="https://pbs.twimg.com/profile_images/${next}/x.jpg"></a></div>
+    <div data-testid="User-Name"><a href="/user${next}"><span>User ${next} <img alt="🚀" src="/e.svg"></span></a><a href="/user${next}">@user${next}</a>
+      <a href="/user${next}/status/15418156036060364${10 + next}"><time datetime="2024-01-02T03:04:0${next}.000Z">1h</time></a></div>
+    <div data-testid="tweetText">Tweet ${next} <img alt="🔥" src="/e.svg"></div></article>`);
+};
+more();
+let timer; addEventListener('scroll', () => { clearTimeout(timer); timer = setTimeout(more, 50); });
+</script>

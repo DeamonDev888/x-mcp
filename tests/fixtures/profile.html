@@ -1,0 +1,28 @@
+<aside><button data-testid="99-follow" aria-label="Follow @{{user}}_fan" onclick="hit('follow-suggestion')">Follow</button></aside>
+<div data-testid="UserName">{{user}}</div>
+<button data-testid="userActions" id="more">...</button>
+<button data-testid="1-follow" aria-label="Follow @{{user}}" id="follow">Follow</button>
+<script>
+const user = '{{user}}';
+follow.onclick = () => { hit('follow'); if (scenario !== 'ignored') { follow.dataset.testid = '1-unfollow'; follow.setAttribute('aria-label', 'Following @' + user); } };
+more.onclick = () => {
+  document.body.insertAdjacentHTML('beforeend', '<div role="menu" id="menu"><div role="menuitem" id="lists">Add/remove from Lists</div></div>');
+  lists.onclick = () => {
+    menu.remove();
+    const names = ['Crypto FR', 'Crypto', 'News'];
+    document.body.insertAdjacentHTML('beforeend', `<div role="dialog" id="modal"><button data-testid="app-bar-close">x</button>${names
+      .map((n) => `<div role="checkbox" aria-checked="false"><div><span>${n}</span></div><span>about ${n}</span></div>`).join('')}
+      ${scenario === 'no-save' ? '' : '<button id="save"><span>Save</span></button>'}</div>`);
+    for (const box of modal.querySelectorAll('[role=checkbox]')) box.onclick = () => {
+      box.setAttribute('aria-checked', 'true');
+      if (scenario === 'no-save') hit(`add-${user}-${box.querySelector('span').textContent}`);
+    };
+    if (scenario !== 'no-save') save.onclick = async () => {
+      await hit(`add-${user}-${modal.querySelector('[aria-checked=true] span').textContent}`);
+      if (scenario === 'batch-limited' && user === 'three') return toast('Rate limit exceeded');
+      if (scenario === 'batch-refused' && user === 'two') return toast('This user cannot be added');
+      modal.remove();
+    };
+  };
+};
+</script>

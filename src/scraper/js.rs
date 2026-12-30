@@ -1,0 +1,144 @@
+//! JavaScript run inside X's pages. Values always arrive as the function argument.
+
+/// Helpers prepended to the functions below. `text` keeps emoji, which X renders as `<img alt>`.
+macro_rules! lib {
+    () => {
+        r#"
+const text = (n) => {
+  if (!n || /^(SCRIPT|STYLE)$/i.test(n.nodeName)) return '';
+  if (n.nodeType === 3) return n.nodeValue;
+  if (n.nodeName === 'IMG') return n.getAttribute('alt') || '';
+  if (n.nodeName === 'BR') return '\n';
+  return Array.from(n.childNodes, text).join('');
+};
+const status = (a) => {
+  const m = ((a && a.getAttribute('href')) || '').match(/^(?:https?:\/\/[^\/]+)?\/([^\/?#]+)\/status\/(\d+)/);
+  return m && { handle: m[1], id: m[2], link: a };
+};
+// The permalink of the tweet itself: its time link first, since a quoted tweet may add others.
+const own = (article) => {
+  const time = article.querySelector('time');
+  const links = [time && time.closest('a'), article.querySelector('a[id$="-time"]'),
+    ...article.querySelectorAll('a[href*="/status/"]')];
+  for (const a of links) { const s = status(a); if (s) return s; }
+  return null;
+};
+"#
+    };
+}
+
+/// Tweets on screen. Signed in, articles carry `data-testid="tweet"`. Signed out they do not,
+/// and the parts of a tweet have ids sharing a prefix: `<p>-time`, `<p>-author`, `<p>-text`.
+pub const EXTRACT: &str = concat!(
+    "() => {",
+    lib!(),
+    r#"
+  let articles = [...document.querySelectorAll('article[data-testid="tweet"]')];
+  if (!articles.length) articles = [...document.querySelectorAll('article')];
+  const out = [];
+  for (const el of articles) {
+    if (el.parentElement && el.parentElement.closest('article')) continue;
+    const me = own(el);
+    if (!me) continue;
+    const avatarLink = el.querySelector('[data-testid="Tweet-User-Avatar"] a');
+    let handle = me.handle;
+    if (handle === 'i' && avatarLink) handle = avatarLink.getAttribute('href').split('/').filter(Boolean)[0] || '';
+    const part = (name) => {
+      const m = me.link.id.match(/^(.+)-time$/);
+      return m && document.getElementById(m[1] + '-' + name);
+    };
+    const body = part('author') ? part('text') : el.querySelector('[data-testid="tweetText"], div[lang]');
+    const user = el.querySelector('[data-testid="User-Name"]') || part('author');
+    const name = user ? text(user.querySelector('a') || user).split('\n')[0].trim() : '';
+    const avatar = el.querySelector('img[src*="profile_images"]');
+    const time = el.querySelector('time[datetime]');
+    const media = [...el.querySelectorAll('img[src], video[poster]')]
+      .map((m) => m.getAttribute(m.nodeName === 'VIDEO' ? 'poster' : 'src'))
+      .filter((u) => /pbs\.twimg\.com\/(media|card_img|ext_tw_video_thumb|amplify_video_thumb|tweet_video_thumb)/.test(u));
+    out.push({
+      id: me.id, handle, name, content: text(body).trim(),
+      avatar: avatar && avatar.getAttribute('src'),
+      time: time && time.getAttribute('datetime'),
+      media: [...new Set(media)],
+    });
+  }
+  return out;
+}"#
+);
+
+/// What the page is showing. Notices are matched on whole lines, outside tweets, so that a
+/// post merely mentioning them does not count; those about the session also need the URL or
+/// the page's structure to agree.
+pub const STATE: &str = r#"() => {
+  const has = (css) => !!document.querySelector(css);
+  const { href: url, pathname: path } = location, title = document.title;
+  const body = document.body;
+  const signedIn = has('[data-testid="SideNav_AccountSwitcher_Button"], [data-testid="AppTabBar_Home_Link"], [data-testid="AppTabBar_Profile_Link"], [data-testid="SideNav_NewTweet_Button"], a[href="/notifications"]');
+  const loginForm = has('a[href*="mode=login"], a[href^="/login"], a[href*="/i/flow/login"], [data-testid="loginButton"], input[autocomplete^="username"], input[name="password"]');
+  const tweets = document.querySelectorAll('article').length;
+  const split = (s) => (s || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const inTweets = new Set([...document.querySelectorAll('article')].flatMap((a) => split(a.innerText)));
+  const lines = split(body && body.innerText).filter((l) => !inTweets.has(l));
+  const line = (re) => lines.find((l) => re.test(l));
+  const locked = /^\/account\/(access|unlock|verify)|\/(verify[-_]identity|identity[-_]verification)\b/.test(path);
+  const lockText = line(/^(Your account has been locked|Votre compte a été (verrouillé|bloqué)|Verify your identity|Confirmez votre identité|Vérifiez votre identité)/i);
+  const ownSuspension = line(/^(Your account (is|has been) (permanently )?suspended|Votre compte (est|a été) (définitivement )?suspendu)/i);
+  const kinds = [
+    ['missing', /^(This account doesn.t exist|Ce compte n.existe pas|Hmm.{0,5}this page doesn.t exist|Hmm.{0,5}cette page n.existe pas)/i],
+    ['suspended', /^(Account suspended|Compte suspendu)/i],
+    ['protected', /^(These (posts|tweets) are protected|Ces (posts|tweets) sont protégés)/i],
+    ['error', /^(Something went wrong|Un problème est survenu|Une erreur s.est produite)/i],
+    ['empty', /^(No results for|Aucun résultat pour|0 posts?$|@?\w+ hasn.t posted|@?\w+ n.a (encore )?rien posté)/i],
+  ];
+  const rate = !tweets && line(/^(Too many requests|Rate limit exceeded|Trop de requêtes)/i);
+  let notice = null;
+  if (/Just a moment|Un instant/.test(title)) notice = { kind: 'challenge', text: title };
+  else if (locked || (lockText && !signedIn && !loginForm && !tweets)) notice = { kind: 'locked', text: lockText || title };
+  else if (ownSuspension && (signedIn || /^\/account\/suspended/.test(path))) notice = { kind: 'ownsuspended', text: ownSuspension };
+  else if (loginForm && !signedIn && (path === '/' || /\/login\b/.test(path) || /[?&]mode=login/.test(url))) notice = { kind: 'login', text: title };
+  else if (rate) notice = { kind: 'rate', text: rate };
+  else for (const [kind, re] of kinds) {
+    const found = line(re);
+    if (found) { notice = { kind, text: found.slice(0, 200) }; break; }
+  }
+  if (!notice && has('[data-testid="emptyState"]')) notice = { kind: 'empty', text: '' };
+  const profile = document.querySelector('a[data-testid="AppTabBar_Profile_Link"], a[aria-label="Profile"], a[aria-label="Profil"]');
+  const handle = signedIn && profile ? (profile.getAttribute('href') || '').match(/^(?:https?:\/\/[^\/]+)?\/(\w{1,15})$/) : null;
+  return { url, title, notice, tweets, signed_in: signedIn, signed_out: loginForm && !signedIn, handle: handle && handle[1] };
+}"#;
+
+/// `(article, id)`: is this the tweet `id`, as opposed to its parent or a reply?
+pub const IS_TWEET: &str = concat!(
+    "(el, id) => {",
+    lib!(),
+    "const s = own(el); return !!s && s.id === id; }"
+);
+
+pub const TEXT: &str = concat!("(el) => {", lib!(), "return text(el); }");
+
+/// `(el, name)`: does the element, or any single node inside it, read exactly `name`?
+pub const HAS_EXACT_TEXT: &str = concat!(
+    "(el, name) => {",
+    lib!(),
+    r#"
+  const norm = (s) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+  return [el, ...el.querySelectorAll('*')].some((n) => norm(text(n)) === norm(name));
+}"#
+);
+
+/// Marks toasts already on screen so that they are not taken for the answer to the next action.
+pub const FORGET_TOASTS: &str = r#"() => {
+  document.querySelectorAll('[data-testid="toast"]').forEach((t) => t.setAttribute('data-seen', ''));
+  return null;
+}"#;
+
+pub const TOAST: &str = concat!(
+    "() => {",
+    lib!(),
+    r#"
+  const toasts = [...document.querySelectorAll('[data-testid="toast"]:not([data-seen])')];
+  if (!toasts.length) return null;
+  const s = status(toasts.map((t) => t.querySelector('a[href*="/status/"]')).find(Boolean));
+  return { text: toasts.map(text).join(' ').replace(/\s+/g, ' ').trim(), post: s && `/${s.handle}/status/${s.id}` };
+}"#
+);

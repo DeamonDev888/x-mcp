@@ -1,0 +1,6 @@
+<div role="dialog"><input name="name" id="name_"><textarea name="description" id="about"></textarea><input type="checkbox" id="private_">
+<button data-testid="NextButton" id="next">Next</button></div>
+<script>next.onclick = async () => {
+  await hit(`create-${name_.value}-${about.value}-${private_.checked}`);
+  if (scenario !== 'ignored') location.assign('/i/lists/555/members/suggested');
+};</script>

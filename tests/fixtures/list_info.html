@@ -1,0 +1,5 @@
+<button id="del"><span>Delete List</span></button>
+<script>del.onclick = () => {
+  document.body.insertAdjacentHTML('beforeend', '<div role="dialog"><button data-testid="confirmationSheetConfirm" id="yes">Delete</button></div>');
+  yes.onclick = async () => { await hit('delete-' + location.pathname.split('/')[3]); if (scenario !== 'ignored') location.assign('/me/lists'); };
+};</script>
