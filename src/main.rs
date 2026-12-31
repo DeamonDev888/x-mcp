@@ -21,6 +21,9 @@ struct Cli {
     /// Ne signale pas le serveur à MCP Control
     #[arg(long)]
     no_announce: bool,
+    /// Port d'écoute ; prime sur FASTMCP_PORT (MCP Control le passe au lancement)
+    #[arg(long)]
+    port: Option<u16>,
 }
 
 #[derive(Subcommand)]
@@ -55,7 +58,11 @@ fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli) -> Result<()> {
-    let config = Arc::new(Config::from_env()?);
+    let mut config = Config::from_env()?;
+    if let Some(port) = cli.port {
+        config.http.port = port;
+    }
+    let config = Arc::new(config);
     let command = match cli.command {
         Some(command) => command,
         None if cli.check => Command::Status { verify: false },
@@ -78,7 +85,15 @@ async fn serve(config: Arc<Config>, announce: bool) -> Result<()> {
     if let Some(hint) = state.session().status().hint {
         tracing::warn!("{hint}");
     }
-    server::serve(bound, &state, server::shutdown_signal()).await
+    let stop = server::shutdown_signal();
+    let serving = async {
+        let served = server::serve(bound, &state, stop.clone()).await;
+        stop.cancel();
+        served
+    };
+    // Joined rather than spawned: the watch's future cannot cross threads.
+    let (served, ()) = tokio::join!(serving, state.clone().watch_mentions(stop.clone()));
+    served
 }
 
 async fn execute(command: Command, config: &Config, state: &XTools) -> Result<()> {

@@ -5,4 +5,5 @@
 /failures/
 .env
 /session.dat*
+/watch_seen.json
 /login_profile*/

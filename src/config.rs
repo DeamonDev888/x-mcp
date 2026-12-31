@@ -10,8 +10,20 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+/// Where mentions are posted, and whose.
+#[derive(Debug, Clone)]
+pub struct WatchConfig {
+    pub url: String,
+    pub token: Option<Zeroizing<String>>,
+    pub allow: Vec<String>,
+    pub interval: Duration,
+    pub seen_file: PathBuf,
+}
+
 #[derive(Clone)]
 pub struct Config {
+    /// None unless X_WATCH_URL is set.
+    pub watch: Option<WatchConfig>,
     pub http: HttpConfig,
     pub browser: BrowserConfig,
     pub auth: AuthConfig,
@@ -139,7 +151,38 @@ impl Config {
             None => None,
         };
 
+        let watch = match vars.get("X_WATCH_URL") {
+            Some(url) => {
+                if !url.starts_with("http://") && !url.starts_with("https://") {
+                    bail!("X_WATCH_URL must be an http or https URL");
+                }
+                let allow: Vec<String> = vars
+                    .get("X_WATCH_ALLOW")
+                    .unwrap_or_default()
+                    .split(',')
+                    .map(|a| a.trim().to_owned())
+                    .filter(|a| !a.is_empty())
+                    .collect();
+                if allow.is_empty() {
+                    bail!("X_WATCH_ALLOW is missing: list who may wake the agent (\"*\": anyone)");
+                }
+                let interval = vars.number("X_WATCH_INTERVAL_SECS", 300)?;
+                if interval < 60 {
+                    bail!("X_WATCH_INTERVAL_SECS must be at least 60");
+                }
+                Some(WatchConfig {
+                    url: url.to_owned(),
+                    token: secret("X_WATCH_TOKEN"),
+                    allow,
+                    interval: Duration::from_secs(interval),
+                    seen_file: root.join("watch_seen.json"),
+                })
+            }
+            None => None,
+        };
+
         Ok(Self {
+            watch,
             http: HttpConfig {
                 host: vars.string("FASTMCP_HOST", "localhost"),
                 port: vars.number("FASTMCP_PORT", 3142)?,

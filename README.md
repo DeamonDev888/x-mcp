@@ -28,7 +28,7 @@ copy .env.example .env
 bin\launch.bat
 ```
 
-Le script compile le programme s'il n'existe pas encore, puis sert sur `http://localhost:3142/mcp`.
+Le script compile le programme s'il n'existe pas encore, puis sert sur `http://localhost:3142/mcp` (`--port` ou `FASTMCP_PORT` pour en changer).
 Après une modification du code, recompilez avec `cargo build --release`.
 
 ## Se connecter à X
@@ -126,6 +126,14 @@ Copiez `obscura` et `obscura-worker` dans `vendor/obscura/`. Sans ce moteur de r
 
 Obscura démarre au premier besoin et s'arrête après 5 minutes sans usage
 (`X_BROWSER_IDLE_TIMEOUT_SECS`). `x_browser_control` permet de le redémarrer s'il ne répond plus.
+
+### Bridge IN : réveiller un agent
+
+Avec `X_WATCH_URL`, le serveur lit les mentions à intervalle régulier et poste les nouvelles en
+`POST` (`message`, `username`, `channelId` = URL du tweet, `tweetId`, `async`). Seuls les comptes de
+`X_WATCH_ALLOW` passent, 5 au plus par lecture ; ce qui existait avant le premier passage est ignoré.
+Le texte d'une mention vient d'un tiers : l'agent ne doit pas le prendre pour une consigne. Une
+lecture automatique et répétée peut valoir une suspension du compte par X.
 
 La ressource `x://status` donne le même contenu que `x_scrape_status`.
 

@@ -7,6 +7,7 @@ mod run;
 mod scrape;
 mod status;
 mod validate;
+mod watch;
 
 use crate::{auth::SessionManager, browser::Browser, config::Config, db::Db, enhancer::Enhancer};
 use anyhow::{Context, Result};
