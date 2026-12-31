@@ -47,7 +47,8 @@ imitent, et voici ce qui a été essayé sur X avec la nouvelle :
 | J'aime et son retrait | Vérifiés |
 | Créer (privée), renommer, supprimer une liste | Vérifiés |
 | Repartage et annulation | Vérifiés |
-| Publier, répondre, citer | Saisie et ajout d'image vérifiés, **envoi non essayé** |
+| Publier un tweet avec image | Vérifié |
+| Répondre, citer | Saisie vérifiée, **envoi non essayé** |
 | Supprimer un tweet, modifier le profil | Non essayés |
 | `x_auth_login`, `x_auth_logout`, bridge des mentions | Non essayés |
 
