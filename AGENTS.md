@@ -7,7 +7,11 @@
 - Obscura tourne toujours en mode stealth (`SERVE_ARGS`, `src/browser/process.rs`) : ne pas le
   rendre facultatif.
 - Ne jamais afficher `.env` ni la session.
-- Régler les problèmes techniques (API absentes d'Obscura, interface changée, lenteurs) et signaler les erreurs renvoyées par X.
+- Régler activement les problèmes techniques et protections côté navigateur (API absentes ou
+  bouchonnées d'Obscura dans `src/browser/compat.js`, empreinte TLS/stealth, interface changée,
+  lenteurs) avant de conclure à un refus de X : inspecter les réponses HTTP/GraphQL
+  (`LOG_LEVEL="info,x_mcp=debug"`) et compléter les API Web manquantes, puis signaler clairement
+  toute erreur renvoyée par X.
 
 ## Essais
 

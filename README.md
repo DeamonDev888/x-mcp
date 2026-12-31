@@ -30,7 +30,7 @@ imitent, et voici ce qui a été essayé sur X avec la nouvelle :
 | État, session (`verify`), redémarrage du navigateur | Vérifiés |
 | J'aime et son retrait | Vérifiés |
 | Créer (privée), renommer, supprimer une liste | Vérifiés |
-| Repartage | **Refusé par X** (« Something went wrong ») ; son annulation n'a donc pas pu être essayée |
+| Repartage et annulation | Vérifiés |
 | Publier, répondre, citer | Saisie et ajout d'image vérifiés, **envoi non essayé** |
 | Supprimer un tweet, modifier le profil | Non essayés |
 | `x_auth_login`, `x_auth_logout`, bridge des mentions | Non essayés |
@@ -65,7 +65,10 @@ version officielle v0.3.0 `no-render-stealth` (environ 50 Mo) depuis les
 l'installe dans `vendor/obscura-v0.3.0-stealth/`. `OBSCURA_PATH` désigne un autre binaire, qui n'est
 alors jamais téléchargé ni remplacé, et qui peut ne pas offrir le stealth complet.
 
-Le serveur ajoute aux pages ce qui manque à Obscura pour que X démarre (`src/browser/compat.js`).
+Le serveur complète dans chaque page les API Web qui manquent ou sont bouchonnées dans Obscura
+(`src/browser/compat.js` : `PerformanceNavigationTiming`, `Element.prototype.animate` /
+`getComputedStyle`) afin d'éviter les refus côté navigateur (voir
+[docs/STEALTH.md](docs/STEALTH.md)).
 
 Obscura démarre au premier besoin et s'arrête après 5 minutes sans usage
 (`X_BROWSER_IDLE_TIMEOUT_SECS`). `x_browser_control` permet de le redémarrer.

@@ -796,6 +796,49 @@ async fn a_browser_that_fails_to_start_says_why() {
     assert!(error.contains("stealth"), "{error}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn web_animations_update_computed_style() {
+    let Some(browser) = browser(1) else { return };
+    let base = serve().await;
+    let page = open(&browser, &base).await;
+    let result: Value = page
+        .call(
+            r#"() => {
+                const d = document.createElement('div');
+                document.body.appendChild(d);
+                const anim = d.animate(
+                    [
+                        { color: 'rgb(0, 0, 0)', transform: 'rotate(0deg)' },
+                        { color: 'rgb(200, 100, 0)', transform: 'rotate(90deg)' },
+                    ],
+                    { duration: 4000, fill: 'both', easing: 'linear' }
+                );
+                anim.pause();
+                anim.currentTime = 2000;
+                const mid = {
+                    color: getComputedStyle(d).color,
+                    transform: getComputedStyle(d).transform,
+                };
+                anim.cancel();
+                const after = {
+                    color: getComputedStyle(d).color,
+                    transform: getComputedStyle(d).transform,
+                };
+                return { mid, after };
+            }"#,
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    assert_eq!(result["mid"]["color"], "rgb(100, 50, 0)");
+    assert_eq!(
+        result["mid"]["transform"],
+        "matrix(0.707107, 0.707107, -0.707107, 0.707107, 0, 0)"
+    );
+    assert_eq!(result["after"]["transform"], "none");
+    browser.close().await;
+}
+
 fn kill(pid: u32) {
     let status = if cfg!(windows) {
         std::process::Command::new("taskkill")

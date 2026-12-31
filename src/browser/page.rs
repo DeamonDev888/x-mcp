@@ -609,10 +609,20 @@ impl Page {
                         .as_str()
                         .or(params["request"]["url"].as_str())
                         .unwrap_or("");
+                    if method == "Network.requestWillBeSent"
+                        && params["request"]["method"].as_str() == Some("POST")
+                    {
+                        let path = url.split('?').next().unwrap_or(url);
+                        tracing::debug!(path, "requête POST vers X");
+                    }
                     if let Some(status) = params["response"]["status"].as_u64() {
                         // Without the query, which can carry what was searched for.
                         let path = url.split('?').next().unwrap_or(url);
-                        if status >= 400 || path.contains("/i/api/") {
+                        if status >= 400
+                            || path.contains("/i/api/")
+                            || path.contains("/graphql/")
+                            || path.contains("api.x.com")
+                        {
                             tracing::debug!(status, path, "réponse de X");
                         }
                     }

@@ -41,21 +41,40 @@ Sans la fonctionnalité, elle s'arrête à `(tracker blocking)`. `--help` ne per
 
 `src/browser/type_char.js` fabrique les événements clavier en JavaScript : la page peut l'observer.
 
-## Compatibilité avec X
+## Compatibilité avec X et contournement des blocages navigateur
 
-Obscura n'offre pas toutes les API d'un navigateur. Quand les scripts de X en lisent une qui manque
-(`PerformanceNavigationTiming` le 2026-12-30), l'application s'arrête et toutes les lectures sont
-vides. `src/browser/compat.js` ajoute ce qui manque.
+Obscura n'offre pas toutes les API d'un navigateur complet. Quand les scripts de X s'appuient sur
+une API absente ou bouchonnée, X rejette silencieusement ou renvoie un HTTP 404 :
 
-## Diagnostiquer des lectures vides
+- `PerformanceNavigationTiming` / `PerformanceResourceTiming` absents (2026-12-30) : l'application X
+  s'arrêtait avant d'interroger le serveur et toutes les pages restaient vides.
+- `Element.prototype.animate` bouchonné sans mise à jour de `getComputedStyle()` (`color`,
+  `transform`) (2026-12-31) : la génération du jeton de transaction côté client de X
+  (`x-client-transaction-id`) échouait, provoquant des **HTTP 404** sur `CreateRetweet`,
+  `1.1/session/update.json` et `1.1/graphql/viewer_context.json`.
 
-1. Appeler `x_scrape_status` et lire `diagnostic` : `missing_apis` nomme une API absente d'Obscura,
-   `recent_js_errors` les erreurs des pages, `stealth.build` doit valoir `full`.
-2. Les mêmes erreurs sont dans le journal au niveau `warn`, sans réglage particulier.
-3. Avec `LOG_LEVEL="info,x_mcp=debug"`, chercher `réponse de X` : codes HTTP reçus pendant une
-   capture.
+`src/browser/compat.js` complète ces API standards avant l'exécution des scripts de chaque page
+(`Page.addScriptToEvaluateOnNewDocument`).
+
+### Démarche quand X bloque un outil
+
+Ne pas supposer qu'un blocage est définitif : la plupart viennent d'un écart entre Obscura et
+Chrome que `compat.js` ou la configuration stealth permet de corriger.
+
+1. Appeler `x_scrape_status` et vérifier `diagnostic` : `stealth.build` doit valoir `full`,
+   `missing_apis` nomme une API absente d'Obscura, `recent_js_errors` les erreurs des pages.
+2. Les mêmes erreurs sont écrites dans le journal au niveau `warn`, sans réglage particulier.
+3. Lancer avec `LOG_LEVEL="info,x_mcp=debug"` et examiner `requête POST vers X` / `réponse de X` :
+   - Un **HTTP 404** sur une mutation GraphQL (`CreateRetweet`, `CreateTweet`…) ou un résultat vide
+     indique en général un problème de génération d'en-tête client (`x-client-transaction-id`, API
+     Web Animations, `SubtleCrypto`, SVG, etc.).
+   - Tester l'API suspecte directement dans Obscura (`obscura fetch --stealth -q -e "..." data:text/html,...`),
+     ajouter le polyfill standard dans `src/browser/compat.js`, le déclarer dans `COMPAT_APIS`
+     (`src/browser/diagnostics.rs`) et ajouter un test dans `tests/browser.rs`.
 4. Une erreur « interface non reconnue » ou un élément introuvable alors que la page s'affiche : X a
-   changé son interface.
+   changé son interface (`src/scraper/web.rs`, `src/scraper/js.rs`).
+5. Garder des appels espacés et réalistes ; éviter de surcharger `--user-agent` séparément du
+   profil TLS d'Obscura.
 
 `obscura=debug` affiche la sortie brute d'Obscura, non masquée. Elle vient d'une session connectée :
 la relire avant de la partager.

@@ -74,6 +74,8 @@ struct Switch {
     action: &'static str,
     /// Menu entries that confirm the click; none when the button acts at once.
     confirm: Vec<Sel>,
+    /// URL fragments of X's API endpoints for this action, to capture refusals.
+    endpoints: &'static [&'static str],
 }
 
 impl XScraper {
@@ -86,6 +88,7 @@ impl XScraper {
                 missing: "bouton J'aime introuvable",
                 action: "J'aime",
                 confirm: Vec::new(),
+                endpoints: &["favorite", "like"],
             },
         )
         .await
@@ -100,6 +103,7 @@ impl XScraper {
                 missing: "bouton Retirer J'aime introuvable",
                 action: "retrait du J'aime",
                 confirm: Vec::new(),
+                endpoints: &["favorite", "unlike"],
             },
         )
         .await
@@ -116,6 +120,7 @@ impl XScraper {
                 missing: "bouton Reposter introuvable",
                 action: "repost",
                 confirm,
+                endpoints: &["retweet", "repost"],
             },
         )
         .await
@@ -132,6 +137,7 @@ impl XScraper {
                 missing: "bouton Annuler le repost introuvable",
                 action: "annulation du repost",
                 confirm,
+                endpoints: &["retweet", "repost"],
             },
         )
         .await
@@ -148,18 +154,33 @@ impl XScraper {
             .await?
             .context(switch.missing)?;
         let action = switch.action;
-        if switch.confirm.is_empty() {
-            self.submit(&button, action).await?;
-        } else {
-            self.check_session().await?;
-            button.click().await?;
-            self.pause(500, 1000).await;
-            let what = format!("confirmation ({action})");
-            let confirm = self.expect_first(&what, secs(5), &switch.confirm).await?;
-            self.submit(&confirm, action).await?;
+        let mut outcome = Ok(());
+        let responses = self
+            .page
+            .capture_responses(switch.endpoints, async {
+                if switch.confirm.is_empty() {
+                    self.submit(&button, action).await?;
+                } else {
+                    self.check_session().await?;
+                    button.click().await?;
+                    self.pause(500, 1000).await;
+                    let what = format!("confirmation ({action})");
+                    let confirm = self.expect_first(&what, secs(5), &switch.confirm).await?;
+                    self.submit(&confirm, action).await?;
+                }
+                outcome = self
+                    .settled(action, || self.tweet_shows(id, switch.wanted))
+                    .await;
+                Ok(())
+            })
+            .await?;
+        if let Err(error) = outcome {
+            if let Some(why) = api_refusal(&responses) {
+                return Err(anyhow!("{error:#} ; réponse de X : {why}"));
+            }
+            return Err(error);
         }
-        self.settled(action, || self.tweet_shows(id, switch.wanted))
-            .await
+        Ok(())
     }
 
     pub async fn follow(&self, username: &str) -> Result<()> {

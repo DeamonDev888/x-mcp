@@ -13,7 +13,11 @@ use std::{
 };
 
 /// What `compat.js` adds to the pages when Obscura lacks it.
-const COMPAT_APIS: [&str; 2] = ["PerformanceResourceTiming", "PerformanceNavigationTiming"];
+const COMPAT_APIS: [&str; 3] = [
+    "PerformanceResourceTiming",
+    "PerformanceNavigationTiming",
+    "Element.prototype.animate",
+];
 /// Only compiled into an Obscura built with its `stealth` feature (docs/STEALTH.md).
 const FULL_STEALTH: &[u8] = b"TLS fingerprint impersonation + tracker blocking";
 const BLOCKING_ONLY: &[u8] = b"Stealth mode enabled (tracker blocking)";
