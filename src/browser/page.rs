@@ -22,6 +22,8 @@ const POLL: Duration = Duration::from_millis(100);
 const CAPTURE_GRACE: Duration = Duration::from_secs(5);
 
 const TYPE_CHAR: &str = include_str!("type_char.js");
+/// Run before the scripts of every document.
+const COMPAT: &str = include_str!("compat.js");
 
 /// `querySelectorAll` plus the optional text filter of `Sel`.
 const QUERY: &str = "(root, css, text) => {
@@ -285,6 +287,12 @@ impl Page {
             .send("Page.setLifecycleEventsEnabled", json!({ "enabled": true }))
             .await?;
         page.session.send("Network.enable", json!({})).await?;
+        page.session
+            .send(
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({ "source": COMPAT }),
+            )
+            .await?;
         Ok(page)
     }
 
@@ -592,6 +600,13 @@ impl Page {
                         .as_str()
                         .or(params["request"]["url"].as_str())
                         .unwrap_or("");
+                    if let Some(status) = params["response"]["status"].as_u64() {
+                        // Without the query, which can carry what was searched for.
+                        let path = url.split('?').next().unwrap_or(url);
+                        if status >= 400 || path.contains("/i/api/") {
+                            tracing::debug!(status, path, "réponse de X");
+                        }
+                    }
                     if url_parts.iter().any(|part| url.contains(part)) {
                         loading.insert(id.to_owned(), url.to_owned());
                     }

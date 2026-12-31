@@ -79,7 +79,19 @@ Fuseau horaire : sur ce poste, Obscura annonce le fuseau de Windows. La valeur p
   `isContentEditable` ajoutée à l'élément. Nécessaires à la saisie, mais observables par la page ;
   `--stealth` ne les couvre pas.
 
-## Diagnostic : les lectures qui ne s'affichent plus
+## Constat du 2026-12-30 au soir
+
+1. **Résolu** : les scripts de X lisaient `PerformanceNavigationTiming`, absent d'Obscura, et
+   l'application s'arrêtait avant d'interroger X. `src/browser/compat.js` l'ajoute ; le fil
+   d'accueil et les profils se lisent de nouveau.
+2. **Ouvert** : X sert à ce compte une interface différente. Sur un profil, les publications
+   (`article`) s'affichent, mais les `data-testid` dont dépendent la fiche, le menu et les boutons
+   ont disparu, et `UserByScreenName` n'est plus demandé. La fiche du compte et les actions sur un
+   profil ne fonctionnent donc plus.
+
+Pour voir les codes HTTP des réponses de X : `LOG_LEVEL="info,x_mcp=debug"`.
+
+## Diagnostic initial (avant le correctif)
 
 Symptômes : `X n'a renvoyé aucune donnée (UserByScreenName)`, `ni tweet ni message reconnu après
 30 s`, et dans les journaux `Dynamic script fetch error: PerformanceNavigationTiming is not defined`.
