@@ -7,10 +7,7 @@ use std::{
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     path::PathBuf,
     process::Command,
-    sync::{
-        Arc,
-        atomic::{AtomicU32, Ordering},
-    },
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::{runtime::Runtime, task::JoinHandle};
@@ -27,9 +24,7 @@ const BEARER: &str = "un-jeton-de-test-assez-long";
 
 /// An empty directory of its own, so that no real `.env` or session is found.
 fn temp_root() -> PathBuf {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("x-mcp-test-{}-{id}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("x-mcp-test-{:032x}", rand::random::<u128>()));
     std::fs::create_dir_all(&root).unwrap();
     root
 }
@@ -391,6 +386,7 @@ fn schema_errors_are_refused_before_the_tool() {
         ),
         // Secrets are not accepted as arguments.
         ("x_auth_login", json!({ "auth_token": "a", "ct0": "b" })),
+        ("x_browser_control", json!({ "action": "kill" })),
     ] {
         let error = server
             .client()
@@ -446,6 +442,27 @@ fn invalid_values_are_tool_errors_with_a_cause() {
             "content est vide",
         ),
         ("like_x_tweet", json!({ "tweet_id": "" }), "ID numérique"),
+        (
+            "follow_x_user",
+            json!({ "username": "seize_caracteres" }),
+            "nom d'utilisateur invalide",
+        ),
+        (
+            "create_x_list",
+            json!({ "name": "a".repeat(26) }),
+            "25 caractères",
+        ),
+        (
+            "update_x_list",
+            json!({ "list_id": "1" }),
+            "aucun champ à modifier",
+        ),
+        ("update_x_profile", json!({}), "aucun champ à modifier"),
+        (
+            "update_x_profile",
+            json!({ "bio": "a".repeat(161) }),
+            "160 caractères",
+        ),
         (
             "bulk_add_users_to_x_list",
             json!({ "usernames": many, "list_identifier": "1" }),
@@ -518,6 +535,15 @@ fn status_is_the_same_as_a_tool_and_as_a_resource() {
     let server = TestServer::start(&[]);
     let (_, tool) = server.call("x_scrape_status", json!({}));
     assert_eq!(tool["db_connected"], false);
+    // No binary here: nothing is known of it, but stealth is asked for all the same.
+    let diagnostic = &tool["diagnostic"];
+    assert_eq!(diagnostic["obscura_version"], Value::Null);
+    assert_eq!(
+        diagnostic["stealth"],
+        json!({ "requested": true, "build": "unknown" })
+    );
+    assert_eq!(diagnostic["missing_apis"], json!([]));
+    assert_eq!(diagnostic["recent_js_errors"], json!([]));
     assert_eq!(tool["database"], "désactivée (facultative)");
     assert_eq!(tool["session_configured"], false);
     assert_eq!(tool["auth"]["state"], "not_configured");

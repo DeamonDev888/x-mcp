@@ -80,6 +80,14 @@ pub const STATE: &str = r#"() => {
   const inTweets = new Set([...document.querySelectorAll('article')].flatMap((a) => split(a.innerText)));
   const lines = split(body && body.innerText).filter((l) => !inTweets.has(l));
   const line = (re) => lines.find((l) => re.test(l));
+  // The new interface's `innerText` has no line breaks in Obscura: what the page says about
+  // its content is also read element by element. Not used for the session's own state, which
+  // another user's text must not be able to fake.
+  const blocks = [...document.querySelectorAll('body *')]
+    .filter((e) => !e.closest('article, script, style')
+      && [...e.childNodes].some((c) => c.nodeType === 3 && c.textContent.trim()))
+    .map((e) => e.textContent.trim().slice(0, 200));
+  const said = (re) => line(re) || blocks.find((l) => re.test(l));
   const locked = /^\/account\/(access|unlock|verify)|\/(verify[-_]identity|identity[-_]verification)\b/.test(path);
   const lockText = line(/^(Your account has been locked|Votre compte a été (verrouillé|bloqué)|Verify your identity|Confirmez votre identité|Vérifiez votre identité)/i);
   const ownSuspension = line(/^(Your account (is|has been) (permanently )?suspended|Votre compte (est|a été) (définitivement )?suspendu)/i);
@@ -88,9 +96,9 @@ pub const STATE: &str = r#"() => {
     ['suspended', /^(Account suspended|Compte suspendu)/i],
     ['protected', /^(These (posts|tweets) are protected|Ces (posts|tweets) sont protégés)/i],
     ['error', /^(Something went wrong|Un problème est survenu|Une erreur s.est produite)/i],
-    ['empty', /^(No results for|Aucun résultat pour|0 posts?$|@?\w+ hasn.t posted|@?\w+ n.a (encore )?rien posté)/i],
+    ['empty', /^(No results for|Aucun résultat pour|Nothing to see here|Il n.y a rien à voir|Rien à voir ici|0 posts?$|@?\w+ hasn.t posted|@?\w+ n.a (encore )?rien posté)/i],
   ];
-  const rate = !tweets && line(/^(Too many requests|Rate limit exceeded|Trop de requêtes)/i);
+  const rate = !tweets && said(/^(Too many requests|Rate limit exceeded|Trop de requêtes)/i);
   let notice = null;
   if (/Just a moment|Un instant/.test(title)) notice = { kind: 'challenge', text: title };
   else if (locked || (lockText && !signedIn && !loginForm && !tweets)) notice = { kind: 'locked', text: lockText || title };
@@ -98,7 +106,7 @@ pub const STATE: &str = r#"() => {
   else if (loginForm && !signedIn && (path === '/' || /\/login\b/.test(path) || /[?&]mode=login/.test(url))) notice = { kind: 'login', text: title };
   else if (rate) notice = { kind: 'rate', text: rate };
   else for (const [kind, re] of kinds) {
-    const found = line(re);
+    const found = said(re);
     if (found) { notice = { kind, text: found.slice(0, 200) }; break; }
   }
   if (!notice && has('[data-testid="emptyState"]')) notice = { kind: 'empty', text: '' };
@@ -115,16 +123,6 @@ pub const IS_TWEET: &str = concat!(
 );
 
 pub const TEXT: &str = concat!("(el) => {", lib!(), "return text(el); }");
-
-/// `(el, name)`: does the element, or any single node inside it, read exactly `name`?
-pub const HAS_EXACT_TEXT: &str = concat!(
-    "(el, name) => {",
-    lib!(),
-    r#"
-  const norm = (s) => s.replace(/\s+/g, ' ').trim().toLowerCase();
-  return [el, ...el.querySelectorAll('*')].some((n) => norm(text(n)) === norm(name));
-}"#
-);
 
 /// Marks toasts already on screen so that they are not taken for the answer to the next action.
 pub const FORGET_TOASTS: &str = r#"() => {

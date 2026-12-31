@@ -13,7 +13,7 @@ use std::{
 use tokio::net::TcpListener;
 use x_mcp::{
     auth::SessionCookies,
-    browser::{Browser, Origin, Page, Sel, WaitUntil},
+    browser::{Browser, Origin, Page, Sel, StealthBuild, WaitUntil},
     config::BrowserConfig,
 };
 
@@ -78,6 +78,12 @@ const DRAFT: &str = r#"<!doctype html><title>Draft</title>
   });
 </script>"#;
 
+const BROKEN: &str = r#"<!doctype html><title>Broken</title>
+<script>window.seen = []; const error = console.error; console.error = (...a) => { seen.push(a); error(...a) }</script>
+<script>xmcpUndefinedThing()</script>
+<script>setTimeout(() => { throw new Error('boom at https://x.com/p?auth_token=hunter2') }, 10)</script>
+<script>Promise.reject(new TypeError('xmcp.rejected is not a function'))</script>"#;
+
 async fn serve() -> String {
     let echo = |headers: HeaderMap| async move {
         headers
@@ -90,6 +96,7 @@ async fn serve() -> String {
         .route("/", get(Html(MAIN)))
         .route("/late", get(Html(LATE)))
         .route("/draft", get(Html(DRAFT)))
+        .route("/broken", get(Html(BROKEN)))
         .route("/cookies", get(echo))
         .route(
             "/rotate",
@@ -135,19 +142,7 @@ async fn serve() -> String {
 
 /// `None`, with a message, when Obscura is not installed.
 fn browser(max_pages: usize) -> Option<Browser> {
-    start_browser(max_pages, Duration::ZERO)
-}
-
-fn browser_idle_after(idle_timeout: Duration) -> Option<Browser> {
-    start_browser(1, idle_timeout)
-}
-
-fn start_browser_with_memory(max_memory_mb: u64) -> Option<Browser> {
-    build_browser(1, Duration::ZERO, max_memory_mb)
-}
-
-fn start_browser(max_pages: usize, idle_timeout: Duration) -> Option<Browser> {
-    build_browser(max_pages, idle_timeout, 0)
+    build_browser(max_pages, Duration::ZERO, 0)
 }
 
 fn build_browser(max_pages: usize, idle_timeout: Duration, max_memory_mb: u64) -> Option<Browser> {
@@ -557,10 +552,15 @@ async fn files_responses_and_screenshot() {
             .len(),
         1
     );
+    let started = Instant::now();
     assert!(
         page.capture_responses(&["/"], async { anyhow::bail!("action failed") })
             .await
             .is_err()
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "waited for the responses of a failed action"
     );
 
     let shot = dir.join("new").join("shot.png");
@@ -636,6 +636,42 @@ async fn sessions_are_isolated() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn javascript_errors_are_reported() {
+    let Some(browser) = browser(1) else { return };
+    let base = serve().await;
+    let page = open(&browser, &format!("{base}/broken")).await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let diagnostics = loop {
+        let found = browser.diagnostics().await;
+        if found.recent_js_errors.len() >= 3 || Instant::now() > deadline {
+            break found;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let errors = format!("{:?}", diagnostics.recent_js_errors);
+    for expected in [
+        "xmcpUndefinedThing",
+        "boom",
+        "Unhandled rejection: TypeError",
+    ] {
+        assert!(errors.contains(expected), "{expected} : {errors}");
+    }
+    assert!(!errors.contains("hunter2"), "{errors}");
+    for missing in ["xmcpUndefinedThing", "xmcp.rejected"] {
+        assert!(diagnostics.missing_apis.iter().any(|m| m == missing));
+    }
+    assert!(diagnostics.stealth.requested);
+    assert!(diagnostics.obscura_version.unwrap().starts_with("obscura "));
+    if std::env::var_os("OBSCURA_PATH").is_none() {
+        assert_eq!(diagnostics.stealth.build, StealthBuild::Full);
+    }
+    // The rejection is reported without the page's own console wrapper seeing it.
+    let seen = js(&page, "seen.map(String).join()").await.to_string();
+    assert!(!seen.contains("Unhandled rejection"), "{seen}");
+    browser.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn slots_and_restart() {
     let Some(browser) = browser(1) else { return };
     let base = serve().await;
@@ -680,7 +716,7 @@ async fn slots_and_restart() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unused_browser_is_stopped() {
-    let Some(browser) = browser_idle_after(Duration::from_secs(1)) else {
+    let Some(browser) = build_browser(1, Duration::from_secs(1), 0) else {
         return;
     };
     let base = serve().await;
@@ -713,7 +749,7 @@ async fn status_counts_the_processes() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_browser_above_twice_the_memory_limit_is_recycled() {
     // Far below what Obscura needs, so that it is critical even under an open page.
-    let Some(browser) = start_browser_with_memory(1) else {
+    let Some(browser) = build_browser(1, Duration::ZERO, 1) else {
         return;
     };
     let base = serve().await;
@@ -741,6 +777,23 @@ async fn missing_executable_is_explained() {
     });
     let error = browser.new_page(None).await.err().unwrap();
     assert!(error.to_string().contains("OBSCURA_PATH"), "{error:#}");
+}
+
+/// The test binary stands for an Obscura that refuses its command line.
+#[tokio::test]
+async fn a_browser_that_fails_to_start_says_why() {
+    let browser = Browser::new(BrowserConfig {
+        obscura_path: std::env::current_exe().unwrap(),
+        proxy: None,
+        max_pages: 1,
+        idle_timeout: Duration::ZERO,
+        max_memory_mb: 0,
+        failure_dir: std::env::temp_dir(),
+        allow_private_network: false,
+    });
+    let error = format!("{:#}", browser.new_page(None).await.err().unwrap());
+    assert!(error.contains("stopped while starting"), "{error}");
+    assert!(error.contains("stealth"), "{error}");
 }
 
 fn kill(pid: u32) {

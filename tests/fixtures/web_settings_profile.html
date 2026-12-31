@@ -1,0 +1,15 @@
+<div data-app-version="1"></div>
+<main role="main"><div role="dialog">
+  <input name="name" value="Old Name"><textarea name="description"></textarea>
+  <input name="location"><input name="url">
+  <button id="save" disabled><span>Save</span></button>
+</div></main>
+<script>
+const dialog = document.querySelector('[role=dialog]');
+dialog.addEventListener('input', () => { save.disabled = false; });
+save.onclick = async () => {
+  const field = (n) => dialog.querySelector(`[name="${n}"]`).value;
+  await hit(`profile-${field('name')}-${field('description')}`);
+  dialog.remove();
+};
+</script>

@@ -9,3 +9,17 @@ for (const name of ['PerformanceResourceTiming', 'PerformanceNavigationTiming'])
     Object.defineProperty(globalThis, name, { value: shim, writable: true, configurable: true });
   }
 }
+
+// Obscura does not print rejected promises that nothing handles: report them, for diagnosis.
+// console.error is taken before the page's scripts run, so that their wrappers do not see this.
+{
+  const report = console.error.bind(console);
+  addEventListener('unhandledrejection', (event) => {
+    try {
+      const reason = event.reason;
+      const text = reason instanceof Error ? `${reason.name}: ${reason.message}`
+        : typeof reason === 'string' ? reason : typeof reason;
+      report(`Unhandled rejection: ${text}`);
+    } catch {}
+  });
+}

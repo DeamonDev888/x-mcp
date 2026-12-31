@@ -36,14 +36,16 @@ pub struct Request {
     pub timeout: Duration,
     pub headless: bool,
     pub cancel: CancellationToken,
+    /// Where the throwaway profile is created: the temporary directory, except in tests.
+    pub profile_root: PathBuf,
 }
 
 /// Blocks until the window is closed and its profile deleted. `save` is called at most once.
 pub fn run(request: &Request, save: impl FnOnce(SessionCookies) -> Result<()>) -> Result<()> {
     tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
-        clean_leftovers();
+        clean_leftovers(&request.profile_root);
         let site = Url::parse(&request.url).context("adresse de connexion invalide")?;
-        let profile = Profile::create().context("impossible de créer le profil temporaire du navigateur")?;
+        let profile = Profile::create(&request.profile_root).context("impossible de créer le profil temporaire du navigateur")?;
         let mut window = Window::open(request, &profile.dir)?;
         let outcome = tokio::select! {
             _ = request.cancel.cancelled() => {
@@ -323,9 +325,9 @@ struct Profile {
 }
 
 impl Profile {
-    fn create() -> io::Result<Self> {
-        let dir =
-            std::env::temp_dir().join(format!("{PROFILE_PREFIX}{:032x}", rand::random::<u128>()));
+    fn create(root: &Path) -> io::Result<Self> {
+        fs::create_dir_all(root)?;
+        let dir = root.join(format!("{PROFILE_PREFIX}{:032x}", rand::random::<u128>()));
         let lock_path = dir.with_extension("lock");
         let lock = File::create_new(&lock_path)?;
         lock.lock()?;
@@ -364,12 +366,8 @@ fn remove_profile(dir: &Path, lock: &Path) -> io::Result<()> {
 }
 
 /// Deletes profiles that a crash left behind, except those another process is using.
-pub fn clean_leftovers() {
-    for entry in fs::read_dir(std::env::temp_dir())
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
+pub fn clean_leftovers(root: &Path) {
+    for entry in fs::read_dir(root).into_iter().flatten().flatten() {
         let lock_path = entry.path();
         let ours = entry.file_name().to_str().is_some_and(|name| {
             name.strip_prefix(PROFILE_PREFIX)

@@ -561,7 +561,7 @@ impl Page {
             let result = action.await;
             // A round trip delivers the events Obscura still holds.
             let _ = self.session.evaluate::<Value>("0".into()).await;
-            let _ = done.send(());
+            let _ = done.send(result.is_ok());
             result
         };
         // Bodies are read while the action runs: a navigation would discard them.
@@ -573,16 +573,24 @@ impl Page {
         &self,
         url_parts: &[&str],
         mut events: UnboundedReceiver<Event>,
-        mut finished: oneshot::Receiver<()>,
+        mut finished: oneshot::Receiver<bool>,
     ) -> Vec<ResponseBody> {
         let mut bodies = Vec::new();
         let mut loading: HashMap<String, String> = HashMap::new();
         let mut deadline = None;
         while deadline.is_none() || !loading.is_empty() || bodies.is_empty() {
+            // Also checked here: a page that never stops talking would win the `select` below.
+            if deadline.is_some_and(|at| Instant::now() >= at) {
+                break;
+            }
             let event = tokio::select! {
                 biased;
                 event = events.recv() => event,
-                _ = &mut finished, if deadline.is_none() => {
+                succeeded = &mut finished, if deadline.is_none() => {
+                    // The bodies of a failed action are thrown away: nothing to wait for.
+                    if !succeeded.unwrap_or(false) {
+                        break;
+                    }
                     deadline = Some(Instant::now() + CAPTURE_GRACE);
                     continue;
                 }

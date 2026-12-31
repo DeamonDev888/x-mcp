@@ -113,7 +113,35 @@ async fn page(State(site): State<Arc<Site>>, uri: Uri) -> Response {
         include_str!("fixtures/composer.html")
     );
     let mut signed_in = !signed_out;
+    // "web…" scenarios are X's newer interface: no `data-testid`.
+    let web = scenario.starts_with("web");
     let content = match segments[..] {
+        [
+            "i",
+            "api",
+            ..,
+            "ListMemberAdd" | "ListMemberRemove" | "ListUpdate" | "ListDelete",
+        ] => {
+            let body = r#"{"data":{"list_member_add_v4":{}}}"#;
+            return ([("content-type", "application/json")], body).into_response();
+        }
+        ["i", "api", .., "DeleteTweet"] => {
+            let body = match scenario {
+                "delete-refused" => r#"{"errors":[{"message":"Not allowed"}]}"#,
+                _ => r#"{"data":{"delete_tweet":{}}}"#,
+            };
+            return ([("content-type", "application/json")], body).into_response();
+        }
+        ["i", "api", .., "ListCreate"] => {
+            let body = r#"{"data":{"list_create_v2":{"list":{"__typename":"List","rest_id":"555","name":"Test","accessibility":"Private"}}}}"#;
+            return ([("content-type", "application/json")], body).into_response();
+        }
+        ["me", "lists"] if web => include_str!("fixtures/web_lists.html"),
+        ["i", "lists", "create"] if web => include_str!("fixtures/web_create_list.html"),
+        ["i", "lists", _, "info"] if web => include_str!("fixtures/web_edit_list.html"),
+        [_] if web && !matches!(segments[0], "home" | "login") => {
+            include_str!("fixtures/web_profile.html")
+        }
         ["e.svg"] => {
             return (
                 [("content-type", "image/svg+xml")],
@@ -165,7 +193,14 @@ async fn page(State(site): State<Arc<Site>>, uri: Uri) -> Response {
             )
         }
         ["i", "web", "status", _] => status,
+        ["settings", "profile"] if web => include_str!("fixtures/web_settings_profile.html"),
+        ["notifications", "mentions"] if web => include_str!("fixtures/web_empty.html"),
+        ["compose", "post"] if web => include_str!("fixtures/web_composer.html"),
         ["compose", "post"] => include_str!("fixtures/composer.html"),
+        ["i", "api", .., "CreateTweet"] => {
+            let body = r#"{"data":{"create_tweet":{"tweet_results":{"result":{"rest_id":"7"}}}}}"#;
+            return ([("content-type", "application/json")], body).into_response();
+        }
         ["me", "lists"] | ["i", "lists"] => include_str!("fixtures/lists.html"),
         [
             "i",
@@ -183,10 +218,10 @@ async fn page(State(site): State<Arc<Site>>, uri: Uri) -> Response {
                 format!(r#"{{"data":{{"entries":[{{"user_results":{{"result":{user}}}}}]}}}}"#);
             return ([("content-type", "application/json")], body).into_response();
         }
-        ["i", "api", .., "UserByScreenName"] => {
+        ["i", "api", .., name, "UserByScreenName"] => {
             let events = site.events.lock().unwrap();
             let body = format!(
-                r#"{{"data":{{"user":{{"result":{{"core":{{"screen_name":"me","name":"Me"}},"profile_bio":{{"description":"hello"}},"relationship_perspectives":{{"muting":{},"blocking":{}}}}}}}}}}}"#,
+                r#"{{"data":{{"user":{{"result":{{"core":{{"screen_name":"{name}","name":"Me"}},"profile_bio":{{"description":"hello"}},"relationship_perspectives":{{"muting":{},"blocking":{}}}}}}}}}}}"#,
                 is_on(&events, "mute"),
                 is_on(&events, "block"),
             );
@@ -223,7 +258,9 @@ async fn page(State(site): State<Arc<Site>>, uri: Uri) -> Response {
     let html = include_str!("fixtures/shell.html")
         .replace(
             "{{nav}}",
-            if signed_in {
+            if signed_in && web {
+                include_str!("fixtures/web_nav.html")
+            } else if signed_in {
                 include_str!("fixtures/nav.html")
             } else {
                 ""
@@ -239,6 +276,7 @@ async fn page(State(site): State<Arc<Site>>, uri: Uri) -> Response {
         false => name.to_owned(),
     };
     let html = html
+        .replace("{{follow}}", &entry("follow"))
         .replace("{{mute}}", &entry("mute"))
         .replace("{{block}}", &entry("block"));
     Html(html).into_response()
@@ -555,6 +593,45 @@ async fn unconfirmed_interactions_fail() {
     f.done().await;
 }
 
+#[tokio::test]
+async fn nothing_to_undo_clicks_nothing() {
+    let f = Fixture::new("").await;
+    f.x.unretweet("222").await.unwrap();
+    assert!(f.x.was_unchanged());
+    assert!(f.events().is_empty(), "{:?}", f.events());
+    f.done().await;
+}
+
+#[tokio::test]
+async fn a_refused_repost_is_not_a_loading_failure() {
+    let f = Fixture::new("repost-refused").await;
+    let error = plain_error(f.x.retweet("222").await);
+    assert!(
+        error.contains("Try reposting") && !error.contains("charger"),
+        "{error}"
+    );
+    assert!(!f.x.was_unchanged());
+    assert_eq!(f.events(), ["retweet-222"]);
+    f.done().await;
+}
+
+#[tokio::test]
+async fn deletes_a_tweet_only_when_x_agrees() {
+    let f = Fixture::new("").await;
+    f.x.delete_tweet("222").await.unwrap();
+    assert_eq!(f.events(), ["delete-222"]);
+    f.done().await;
+
+    let f = Fixture::new("delete-refused").await;
+    let error = plain_error(f.x.delete_tweet("222").await);
+    assert!(error.contains("toujours en ligne"), "{error}");
+    f.done().await;
+
+    let f = Fixture::new("ignored").await;
+    assert!(plain_error(f.x.delete_tweet("222").await).contains("non confirmé"));
+    f.done().await;
+}
+
 // Lists
 
 #[tokio::test]
@@ -721,5 +798,127 @@ async fn an_applied_action_succeeds_despite_the_http_answer() {
         f.x.moderate("alice", action).await.unwrap();
     }
     assert_eq!(f.events(), ["mute", "block", "unblock"]);
+    f.done().await;
+}
+
+// The newer interface
+
+#[tokio::test]
+async fn web_follows_and_unfollows() {
+    let f = Fixture::new("web").await;
+    f.x.follow("alice").await.unwrap();
+    f.x.follow("alice").await.unwrap();
+    f.x.unfollow("alice").await.unwrap();
+    f.x.unfollow("alice").await.unwrap();
+    assert_eq!(f.events(), ["follow", "unfollow"]);
+    f.done().await;
+
+    // A protected account: the request stays pending, and can be withdrawn.
+    let f = Fixture::new("web-protected").await;
+    f.x.follow("alice").await.unwrap();
+    f.x.unfollow("alice").await.unwrap();
+    assert_eq!(f.events(), ["follow", "unfollow"]);
+    f.done().await;
+
+    let f = Fixture::new("web-ignored").await;
+    assert!(plain_error(f.x.follow("alice").await).contains("non confirmé"));
+    f.done().await;
+}
+
+#[tokio::test]
+async fn web_reads_and_fills_lists() {
+    let f = Fixture::new("web").await;
+    let lists = f.x.user_lists().await.unwrap();
+    assert_eq!(lists.len(), 2);
+    assert_eq!(
+        (lists[0].id.as_str(), lists[0].name.as_str()),
+        ("2138446894301098033", "x-mcp")
+    );
+    assert_eq!(
+        (lists[0].mode.as_str(), lists[0].member_count),
+        ("Private", Some(1))
+    );
+    f.x.add_user_to_list("alice", "x-mcp").await.unwrap();
+    f.x.add_user_to_list("bob", "2138446894301098033")
+        .await
+        .unwrap();
+    // The button's own word is not a list.
+    assert!(plain_error(f.x.add_user_to_list("carol", "Add").await).contains("absente"));
+    assert_eq!(f.events(), ["add-alice-x-mcp", "add-bob-x-mcp"]);
+    f.done().await;
+
+    let f = Fixture::new("web-member").await;
+    f.x.add_user_to_list("alice", "x-mcp").await.unwrap();
+    f.x.remove_user_from_list("alice", "x-mcp").await.unwrap();
+    assert_eq!(f.events(), ["remove-alice-x-mcp"]);
+    f.done().await;
+
+    let f = Fixture::new("web-ignored").await;
+    let error = plain_error(f.x.add_user_to_list("alice", "x-mcp").await);
+    assert!(error.contains("non confirmé"), "{error}");
+    f.done().await;
+}
+
+#[tokio::test]
+async fn web_creates_updates_and_deletes_lists() {
+    let f = Fixture::new("web").await;
+    assert_eq!(f.x.create_list("Test", "about", true).await.unwrap(), "555");
+    f.x.update_list("42", Some("New"), None, Some(true))
+        .await
+        .unwrap();
+    // Already so: nothing to save.
+    f.x.update_list("42", Some("Old"), Some("about"), Some(false))
+        .await
+        .unwrap();
+    f.x.delete_list("42").await.unwrap();
+    assert_eq!(
+        f.events(),
+        [
+            "create-Test-about-true",
+            "update-New-about-true",
+            "delete-42"
+        ]
+    );
+    f.done().await;
+
+    let f = Fixture::new("web-ignored").await;
+    let error = plain_error(f.x.update_list("42", Some("New"), None, None).await);
+    assert!(error.contains("non confirmé"), "{error}");
+    assert!(plain_error(f.x.delete_list("42").await).contains("état inconnu"));
+    f.done().await;
+}
+
+#[tokio::test]
+async fn web_posts_with_media() {
+    let image = std::env::temp_dir().join(format!("x-mcp-web-media-{}.png", std::process::id()));
+    std::fs::write(&image, b"png").unwrap();
+    let f = Fixture::new("web").await;
+    let url =
+        f.x.send_tweet("bonjour à tous", Some(&image))
+            .await
+            .unwrap();
+    assert!(url.ends_with("/i/web/status/7"), "{url}");
+    assert_eq!(f.events(), ["media", "post-bonjour_à_tous"]);
+    let _ = std::fs::remove_file(&image);
+    f.done().await;
+}
+
+#[tokio::test]
+async fn web_edits_the_profile() {
+    let f = Fixture::new("web").await;
+    let update = ProfileUpdate {
+        bio: Some("hi"),
+        ..ProfileUpdate::default()
+    };
+    f.x.update_profile(update).await.unwrap();
+    assert_eq!(f.events(), ["profile-Old Name-hi"]);
+    f.done().await;
+}
+
+#[tokio::test]
+async fn web_reads_an_empty_page() {
+    let f = Fixture::new("web").await;
+    let timeline = f.x.notifications(true, 5).await.unwrap();
+    assert!(timeline.tweets.is_empty());
     f.done().await;
 }

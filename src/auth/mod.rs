@@ -121,6 +121,9 @@ pub struct AuthStatus {
 pub struct TestOptions {
     pub headless: bool,
     pub rate_limit_backoff: Duration,
+    /// Directory of the throwaway browser profiles. A test gives its own, so that the windows of
+    /// other processes are not mistaken for its own.
+    pub profile_root: PathBuf,
 }
 
 impl Default for TestOptions {
@@ -128,6 +131,7 @@ impl Default for TestOptions {
         Self {
             headless: false,
             rate_limit_backoff: Duration::from_secs(15 * 60),
+            profile_root: std::env::temp_dir(),
         }
     }
 }
@@ -179,7 +183,8 @@ impl SessionManager {
 
     #[doc(hidden)]
     pub fn with_options(config: AuthConfig, options: TestOptions) -> Arc<Self> {
-        std::thread::spawn(login::clean_leftovers);
+        let profiles = options.profile_root.clone();
+        std::thread::spawn(move || login::clean_leftovers(&profiles));
         let mut inner = Inner {
             state: AuthState::NotConfigured,
             session: None,
@@ -465,6 +470,7 @@ impl SessionManager {
             timeout: self.config.login_timeout,
             headless: self.options.headless,
             cancel: cancel.clone(),
+            profile_root: self.options.profile_root.clone(),
         };
         let (sender, outcome) = watch::channel(None);
         // Weak: an open window must not keep a dropped manager alive.

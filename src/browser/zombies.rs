@@ -9,7 +9,11 @@ use std::{
     collections::HashSet,
     ffi::OsString,
     path::{Path, PathBuf},
+    time::Duration,
 };
+
+/// How long a killed process is given to disappear.
+const KILL_WAIT: Duration = Duration::from_secs(2);
 
 /// A running Obscura process.
 #[derive(Debug, Clone)]
@@ -93,20 +97,28 @@ pub(crate) fn claim(dir: &Path, pid: u32) -> Option<Claim> {
 }
 
 fn claim_for(dir: &Path, pid: u32, owner: u32) -> Option<Claim> {
-    let (State::Alive(started), State::Alive(owner_started)) = (os::state(pid), os::state(owner))
+    let (State::Alive(started), State::Alive(owner_started), Some(exe)) =
+        (os::state(pid), os::state(owner), os::exe(pid))
     else {
+        tracing::warn!(
+            pid,
+            "cannot identify the browser, it would not be cleaned up"
+        );
         return None;
     };
     let record = Record {
         pid,
         started,
-        exe: os::exe(pid)?,
+        exe,
         owner,
         owner_started,
     };
     let file = dir.join(format!("{pid}-{started}.json"));
+    // Renamed into place: a sweep of another server never reads half a record.
+    let partial = file.with_extension("tmp");
     let written = std::fs::create_dir_all(dir)
-        .and_then(|()| std::fs::write(&file, serde_json::to_vec(&record)?));
+        .and_then(|()| std::fs::write(&partial, serde_json::to_vec(&record)?))
+        .and_then(|()| std::fs::rename(&partial, &file));
     match written {
         Ok(()) => Some(Claim(file)),
         Err(e) => {
@@ -220,6 +232,8 @@ pub(crate) fn sweep(dir: &Path, configured: &Path) -> usize {
         if os::kill(orphan) {
             tracing::warn!(pid = orphan.pid, "orphaned Obscura killed");
             killed += 1;
+        } else {
+            tracing::warn!(pid = orphan.pid, "orphaned Obscura could not be killed");
         }
     }
     for (file, record) in &records {
@@ -246,7 +260,7 @@ pub(crate) fn tree_memory(root: u32, configured: &Path) -> u64 {
 
 #[cfg(windows)]
 mod os {
-    use super::{Proc, State};
+    use super::{KILL_WAIT, Proc, State};
     use std::{
         collections::HashSet,
         ffi::OsString,
@@ -268,8 +282,8 @@ mod os {
             ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
             Threading::{
                 GetExitCodeProcess, GetProcessTimes, OpenProcess,
-                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW,
-                TerminateProcess,
+                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+                QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
             },
         },
     };
@@ -373,15 +387,21 @@ mod os {
         found
     }
 
-    /// Kills `target`, unless its pid now names another process.
+    /// Kills `target`, unless its pid now names another process, and waits for its end:
+    /// `TerminateProcess` returns before it.
     pub fn kill(target: &Proc) -> bool {
-        let access = PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION;
+        let access = PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
         let Some(process) = open(target.pid, access) else {
             return false;
         };
         // SAFETY: a live handle, checked to be the same process.
-        started(&process) == Some(target.started)
-            && unsafe { TerminateProcess(process.as_raw_handle(), 1) } != 0
+        let killed = started(&process) == Some(target.started)
+            && unsafe { TerminateProcess(process.as_raw_handle(), 1) } != 0;
+        if killed {
+            // SAFETY: a live handle opened with PROCESS_SYNCHRONIZE.
+            unsafe { WaitForSingleObject(process.as_raw_handle(), KILL_WAIT.as_millis() as u32) };
+        }
+        killed
     }
 
     /// The temporary directory is private to the user.
@@ -392,8 +412,12 @@ mod os {
 
 #[cfg(unix)]
 mod os {
-    use super::{Proc, State};
-    use std::{os::unix::fs::MetadataExt, path::Path};
+    use super::{KILL_WAIT, Proc, State};
+    use std::{
+        os::unix::fs::MetadataExt,
+        path::Path,
+        time::{Duration, Instant},
+    };
 
     unsafe extern "C" {
         #[link_name = "kill"]
@@ -550,15 +574,23 @@ mod os {
 
     pub use table::{exe, list, state};
 
-    /// Kills `target`, unless its pid now names another process.
+    /// Kills `target`, unless its pid now names another process, and waits for its end.
     pub fn kill(target: &Proc) -> bool {
         let Ok(pid) = i32::try_from(target.pid) else {
             return false;
         };
         // SAFETY: plain system call; a positive pid names a single process.
-        pid > 1
+        let killed = pid > 1
             && state(target.pid) == State::Alive(target.started)
-            && unsafe { signal(pid, SIGKILL) } == 0
+            && unsafe { signal(pid, SIGKILL) } == 0;
+        let deadline = Instant::now() + KILL_WAIT;
+        while killed && state(target.pid) == State::Alive(target.started) {
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        killed
     }
 
     pub fn written_by_us(path: &Path) -> bool {
@@ -571,7 +603,26 @@ mod os {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::{Child, Command, Stdio};
+    use crate::browser::process::SERVE_ARGS;
+    use std::{
+        net::TcpListener,
+        process::{Child, Command, Stdio},
+        time::Instant,
+    };
+
+    /// Far above what is needed: a loaded machine must not fail a test.
+    const PATIENCE: Duration = Duration::from_secs(30);
+
+    fn wait_until(mut done: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + PATIENCE;
+        while !done() {
+            if Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
 
     fn obscura() -> Option<PathBuf> {
         let default = concat!(
@@ -593,20 +644,24 @@ mod tests {
     }
 
     impl Started {
-        fn serve(exe: &Path, workers: u16) -> Self {
-            let port = std::net::TcpListener::bind("127.0.0.1:0")
-                .and_then(|l| l.local_addr())
-                .unwrap()
-                .port();
-            let child = Command::new(exe)
-                .args(["serve", "--stealth", "--port", &port.to_string()])
-                .args(["--workers", &workers.to_string()])
+        fn spawn(command: &mut Command) -> Self {
+            let child = command
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
                 .unwrap();
             Self(child)
+        }
+
+        /// Ready on a port Obscura chose itself: one picked here could be taken before it binds.
+        fn serve(exe: &Path) -> Self {
+            let ready = scratch().with_extension("json");
+            let mut server = Self::spawn(Command::new(exe).args(SERVE_ARGS).arg(&ready));
+            let listening = wait_until(|| ready.is_file() || !server.alive());
+            let _ = std::fs::remove_file(&ready);
+            assert!(listening && server.alive(), "Obscura did not start");
+            server
         }
 
         fn alive(&mut self) -> bool {
@@ -678,12 +733,11 @@ mod tests {
     fn the_sweep_kills_orphans_and_nothing_else() {
         let Some(exe) = obscura() else { return };
         let dir = scratch();
-        let mut orphan = Started::serve(&exe, 1);
-        let mut owned = Started::serve(&exe, 1);
-        let mut external = Started::serve(&exe, 1);
+        let mut orphan = Started::serve(&exe);
+        let mut owned = Started::serve(&exe);
+        let mut external = Started::serve(&exe);
         // The owner of the orphan: a process of this test, ended once recorded.
-        let mut owner = Started::serve(&exe, 1);
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        let mut owner = Started::serve(&exe);
         let claims = [
             claim_for(&dir, orphan.0.id(), owner.0.id()).unwrap(),
             claim_for(&dir, owned.0.id(), std::process::id()).unwrap(),
@@ -692,13 +746,25 @@ mod tests {
         drop(owner.0.kill().and_then(|()| owner.0.wait()));
 
         assert_eq!(sweep(&dir, &exe), 1);
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        assert!(!orphan.alive());
+        assert!(wait_until(|| !orphan.alive()), "the orphan survived");
         assert!(owned.alive() && external.alive());
         assert_eq!(sweep(&dir, &exe), 0);
         assert_eq!(records(&dir).len(), 1, "the orphan is still recorded");
         drop(claims);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A port followed by two free ones: the workers listen on those after their parent's.
+    #[cfg(windows)]
+    fn three_free_ports() -> u16 {
+        loop {
+            let bind = |port| TcpListener::bind(("127.0.0.1", port));
+            let first = bind(0).unwrap();
+            let port = first.local_addr().unwrap().port();
+            if port < u16::MAX - 2 && bind(port + 1).is_ok() && bind(port + 2).is_ok() {
+                return port;
+            }
+        }
     }
 
     /// The workers of `serve --workers` outlive their parent, unless the job object ends them.
@@ -707,32 +773,42 @@ mod tests {
     fn the_job_object_ends_the_workers() {
         use std::os::windows::io::AsRawHandle;
         let Some(exe) = obscura() else { return };
-        let mut root = Started::serve(&exe, 2);
-        let job = crate::browser::process::job::Job::kill_on_close(root.0.as_raw_handle()).unwrap();
         let names = names(&exe, &[]);
-        let tree = || {
+        let tree = |root: u32| {
             let all = os::list(&names);
             all.iter()
-                .filter(|p| lineage(p, &all).any(|a| a.pid == root.0.id()))
+                .filter(|p| lineage(p, &all).any(|a| a.pid == root))
                 .cloned()
                 .collect::<Vec<_>>()
         };
-        let mut processes = tree();
-        for _ in 0..100 {
-            if processes.len() == 3 {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            processes = tree();
-        }
-        assert_eq!(processes.len(), 3, "the workers did not start");
+        // Another program can still take a port before Obscura binds it: then try others.
+        let (mut root, job, processes) = (0..5)
+            .find_map(|_| {
+                // `--workers` excludes `--ready-file`, hence the ports chosen here.
+                let port = three_free_ports().to_string();
+                let mut root = Started::spawn(Command::new(&exe).args([
+                    "serve",
+                    "--stealth",
+                    "--workers",
+                    "2",
+                    "--port",
+                    &port,
+                ]));
+                let job = crate::browser::process::job::Job::kill_on_close(root.0.as_raw_handle())
+                    .ok()?;
+                let mut processes = Vec::new();
+                wait_until(|| {
+                    processes = tree(root.0.id());
+                    processes.len() == 3 || !root.alive()
+                });
+                (processes.len() == 3).then_some((root, job, processes))
+            })
+            .expect("the workers did not start");
         drop(job);
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        assert!(!root.alive());
+        assert!(wait_until(|| !root.alive()), "the parent survived");
         for p in processes {
-            assert_ne!(
-                os::state(p.pid),
-                State::Alive(p.started),
+            assert!(
+                wait_until(|| os::state(p.pid) != State::Alive(p.started)),
                 "{} survived",
                 p.pid
             );

@@ -15,15 +15,18 @@ cargo test
 fois puis `x_browser_control start` le télécharge) ; la CI ne lance pas les tests du
 navigateur, ils ne passent donc que sur votre machine.
 
-Compiler (`cargo build --release`), puis essayer en direct une lecture (`get_x_account_info`). Si X
-ne renvoie rien, ne pas publier. Toute action d'essai sur un compte doit être annulée, et la fiche
-relue pour le confirmer.
+Les tests locaux imitent X : compiler (`cargo build --release`), puis essayer aussi en direct, au
+moins une lecture (`get_x_account_info`) et `x_scrape_status` (`diagnostic`). Si X ne renvoie rien, ne
+pas publier.
+
+En direct : peu d'appels et espacés, sur un port libre (des tunnels ssh en occupent). N'agir que sur
+le compte d'essai @NASAHubble, remettre son état ensuite et relire sa fiche pour le confirmer.
 
 ## 2. Numéro de version
 
 Changer `version` dans `Cargo.toml`, puis `cargo build` pour mettre à jour `Cargo.lock`.
 Correctif : `x.y.Z` ; nouveaux outils ou changement de comportement : `x.Y.0`.
-Mettre à jour `README.md` si les outils ou le comportement changent.
+Mettre à jour `README.md` (dont le tableau « État ») si les outils ou le comportement changent.
 
 ## 3. Contrôler ce qui part
 

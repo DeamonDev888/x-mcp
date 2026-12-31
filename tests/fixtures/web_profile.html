@@ -1,0 +1,43 @@
+<aside><button aria-label="Follow @{{user}}_fan" onclick="hit('follow-suggestion')">Follow</button></aside>
+<button onclick="hit('decoy')">Unfollow</button>
+<article><button aria-haspopup="menu" aria-label="More">...</button></article>
+<button aria-haspopup="menu" aria-label="More" id="more">...</button>
+<button aria-label="Follow @{{user}}" id="follow">Follow</button>
+<script>
+const user = '{{user}}';
+const followed = scenario === 'web-protected' ? `Cancel follow request for @${user}` : `Unfollow @${user}`;
+const show = (on) => follow.setAttribute('aria-label', on ? followed : `Follow @${user}`);
+show('{{follow}}' === 'unfollow');
+follow.onclick = () => {
+  if (follow.getAttribute('aria-label') !== followed) {
+    hit('follow');
+    if (scenario !== 'web-ignored') show(true);
+    return;
+  }
+  const word = scenario === 'web-protected' ? 'Discard' : 'Unfollow';
+  document.body.insertAdjacentHTML('beforeend', `<div role="dialog" id="ask"><h2>${word} @${user}?</h2><button id="no">Cancel</button><button id="yes">${word}</button></div>`);
+  no.onclick = () => ask.remove();
+  yes.onclick = async () => { ask.remove(); await hit('unfollow'); show(false); };
+};
+more.onclick = () => {
+  document.body.insertAdjacentHTML('beforeend', `<div role="menu" id="menu"><div role="menuitem" id="view">View Lists</div>`
+    + `<div role="menuitem" id="lists">Add/remove from Lists</div><div role="menuitem">Mute @${user}</div></div>`);
+  view.onclick = () => hit('view-lists');
+  lists.onclick = () => {
+    menu.remove();
+    const names = ['x-mcp', 'News'];
+    document.body.insertAdjacentHTML('beforeend', `<div role="dialog" id="modal">${names.map((n) => {
+      const member = scenario === 'web-member' && n === 'x-mcp';
+      return `<div><span><img src="/e.svg" alt=""></span><span><span>${n}</span><span>1 member</span></span><button aria-pressed="${member}">${member ? 'Remove' : 'Add'}</button></div>`;
+    }).join('')}</div>`);
+    for (const button of modal.querySelectorAll('button')) button.onclick = async () => {
+      if (scenario === 'web-ignored') return;
+      const add = button.getAttribute('aria-pressed') !== 'true';
+      button.setAttribute('aria-pressed', String(add));
+      button.textContent = add ? 'Remove' : 'Add';
+      await hit(`${add ? 'add' : 'remove'}-${user}-${button.parentElement.querySelector('span span').textContent}`);
+      await fetch('/i/api/graphql/h/' + (add ? 'ListMemberAdd' : 'ListMemberRemove'));
+    };
+  };
+};
+</script>

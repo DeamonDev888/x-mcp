@@ -253,7 +253,7 @@ async fn enhanced_json_shape() {
 }
 
 #[tokio::test]
-async fn translation_query_is_flattened_and_cut_on_characters() {
+async fn translation_query_is_flattened_and_a_long_text_is_never_cut() {
     let url = mock_translator(|q| json!([[[q, null]]])).await;
     let long = "é🚀".repeat(800);
     let item = Enhancer::with_translate_url(&url)
@@ -264,7 +264,24 @@ async fn translation_query_is_flattened_and_cut_on_characters() {
         )
         .await;
     assert_eq!(item.title, "one two & a+b");
-    assert_eq!(item.content, "é🚀".repeat(500));
+    assert_eq!(item.content, long);
+}
+
+#[tokio::test]
+async fn a_slow_translation_gives_the_original_tweet_not_an_error() {
+    // Accepts the connection and never answers.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/t", listener.local_addr().unwrap());
+    let item = Enhancer::with_translate_url(&url)
+        .enhance_by(
+            tweet("les ours", "$ES les ours"),
+            &VectorConfig::default(),
+            None,
+            tokio::time::Instant::now() + std::time::Duration::from_millis(100),
+        )
+        .await;
+    assert_eq!(item.content, "$ES les ours");
+    assert_eq!(item.correlation.related_symbols, ["ES"]);
 }
 
 #[tokio::test]

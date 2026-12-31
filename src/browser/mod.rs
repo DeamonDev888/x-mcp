@@ -2,24 +2,32 @@
 //!
 //! `Browser` starts `obscura serve` lazily, restarts it if it dies, and caps open pages.
 pub(crate) mod cdp;
+mod diagnostics;
 pub(crate) mod download;
 mod page;
 pub(crate) mod process;
 mod zombies;
 
+pub use diagnostics::{Diagnostics, JsError, Stealth, StealthBuild};
 pub use page::{Element, Page, ResponseBody, Sel, WaitUntil};
 pub use zombies::{Origin, ProcessInfo};
 
 use crate::{auth::SessionCookies, config::BrowserConfig};
 use anyhow::Result;
 use cdp::Cdp;
+use diagnostics::{Inspector, Journal};
 use process::Process;
 use std::{
+    ffi::OsStr,
     path::Path,
-    sync::{Arc, Mutex as StdMutex, PoisonError},
+    process::Stdio,
+    sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
-use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio::{
+    process::Command,
+    sync::{Mutex, OwnedSemaphorePermit, Semaphore},
+};
 
 /// How often an unused browser is looked for.
 const REAP_EVERY: Duration = Duration::from_secs(15);
@@ -27,6 +35,20 @@ const REAP_EVERY: Duration = Duration::from_secs(15);
 const MEASURE_EVERY: Duration = Duration::from_secs(5);
 /// Past this many times the limit, the browser is recycled even under open pages.
 const CRITICAL_FACTOR: u64 = 2;
+
+/// A lock that a panic elsewhere does not disable.
+fn lock<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A helper program: no input, no console window on Windows, killed if no longer awaited.
+fn command(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.stdin(Stdio::null()).kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    command
+}
 
 /// Why a browser using `memory` bytes must be recycled now, if it must. Open pages are only cut
 /// when the memory is critical. A `limit_mb` of zero means no limit.
@@ -44,10 +66,16 @@ async fn tree_memory(pid: u32, exe: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+/// Kills what a server that is gone left behind. Blocking.
+fn sweep_blocking(exe: &Path) {
+    zombies::sweep(&zombies::registry_dir(), exe);
+}
+
 async fn sweep(exe: &Path) {
     let exe = exe.to_owned();
-    let _ =
-        tokio::task::spawn_blocking(move || zombies::sweep(&zombies::registry_dir(), &exe)).await;
+    if let Err(e) = tokio::task::spawn_blocking(move || sweep_blocking(&exe)).await {
+        tracing::warn!("orphaned browsers were not looked for: {e}");
+    }
 }
 
 /// One of the `max_pages` places. Freeing it restarts the idle countdown.
@@ -58,10 +86,7 @@ pub(crate) struct Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        *self
-            .last_used
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        *lock(&self.last_used) = Instant::now();
     }
 }
 
@@ -92,6 +117,8 @@ pub struct Browser {
     process: Arc<Mutex<Option<Process>>>,
     last_used: Arc<StdMutex<Instant>>,
     cookie_domain: String,
+    journal: Arc<Journal>,
+    inspector: Inspector,
 }
 
 impl Browser {
@@ -99,7 +126,7 @@ impl Browser {
     /// crashed server may have left running.
     pub fn new(config: BrowserConfig) -> Self {
         let exe = config.obscura_path.clone();
-        std::thread::spawn(move || zombies::sweep(&zombies::registry_dir(), &exe));
+        std::thread::spawn(move || sweep_blocking(&exe));
         let slots = Arc::new(Semaphore::new(config.max_pages.max(1)));
         Self {
             config,
@@ -107,6 +134,8 @@ impl Browser {
             process: Arc::default(),
             last_used: Arc::new(StdMutex::new(Instant::now())),
             cookie_domain: page::X_DOMAIN.into(),
+            journal: Arc::default(),
+            inspector: Inspector::default(),
         }
     }
 
@@ -131,6 +160,8 @@ impl Browser {
 
     /// `own_slots`: how many of the slots in use are the caller's.
     async fn connect(&self, own_slots: usize) -> Result<Cdp> {
+        // Before the lock: a download takes minutes, during which the status must still answer.
+        download::ensure(&self.config.obscura_path).await?;
         let mut guard = self.process.lock().await;
         if let Some(process) = guard.as_mut()
             && !process.is_alive()
@@ -162,34 +193,35 @@ impl Browser {
             }
         }
         sweep(&self.config.obscura_path).await;
-        let process = guard.insert(Process::start(&self.config).await?);
+        let process = guard.insert(Process::start(&self.config, &self.journal).await?);
         self.watch(process.pid());
         Cdp::connect(&process.url, Some(&process.token)).await
     }
 
     /// Starts the browser ahead of the first page.
     pub async fn start(&self) -> Result<()> {
-        *self
-            .last_used
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        *lock(&self.last_used) = Instant::now();
         self.connect(0).await.map(drop)
+    }
+
+    /// Build of Obscura and JavaScript errors it reported. Does not start the browser.
+    pub async fn diagnostics(&self) -> Diagnostics {
+        let stealth = process::SERVE_ARGS.contains(&"--stealth");
+        self.inspector
+            .report(&self.config.obscura_path, stealth, &self.journal)
+            .await
     }
 
     pub async fn status(&self) -> BrowserStatus {
         let pid = self.pid().await;
-        let max_pages = self.config.max_pages.max(1);
+        let max_pages = self.max_pages();
         let pages_in_use = self.pages_in_use();
         let exe = self.config.obscura_path.clone();
         let processes =
             tokio::task::spawn_blocking(move || zombies::scan(&zombies::registry_dir(), &exe))
                 .await
                 .unwrap_or_default();
-        let idle = self
-            .last_used
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .elapsed();
+        let idle = lock(&self.last_used).elapsed();
         BrowserStatus {
             running: pid.is_some(),
             pid,
@@ -212,8 +244,12 @@ impl Browser {
         }
     }
 
+    fn max_pages(&self) -> usize {
+        self.config.max_pages.max(1)
+    }
+
     fn pages_in_use(&self) -> usize {
-        self.config.max_pages.max(1) - self.slots.available_permits()
+        self.max_pages() - self.slots.available_permits()
     }
 
     /// Watches the process `pid`: stops it once no page was open for `idle_timeout` (which also
@@ -229,7 +265,7 @@ impl Browser {
         };
         let process = Arc::downgrade(&self.process);
         let (slots, last_used) = (self.slots.clone(), self.last_used.clone());
-        let max_pages = self.config.max_pages.max(1);
+        let max_pages = self.max_pages();
         let exe = self.config.obscura_path.clone();
         tokio::spawn(async move {
             loop {
@@ -246,10 +282,7 @@ impl Browser {
                     return;
                 }
                 // Checked under the lock: a page that just took a slot will start another one.
-                let idle = last_used
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .elapsed();
+                let idle = lock(&last_used).elapsed();
                 let pages = max_pages - slots.available_permits();
                 let unused = !timeout.is_zero() && pages == 0 && idle >= timeout;
                 let too_large = over_memory(memory, limit, pages);

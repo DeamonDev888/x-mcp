@@ -40,6 +40,18 @@ impl Seen {
     }
 }
 
+/// The webhook address as it may be logged: its credentials, query and fragment can hold a token.
+fn loggable(url: &str) -> String {
+    let Ok(mut url) = reqwest::Url::parse(url) else {
+        return "URL invalide".into();
+    };
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_query(None);
+    url.set_fragment(None);
+    url.into()
+}
+
 fn handle(name: &str) -> String {
     name.trim().trim_start_matches('@').to_lowercase()
 }
@@ -83,8 +95,12 @@ async fn deliver(client: &reqwest::Client, watch: &WatchConfig, mention: &TweetI
     if let Some(token) = &watch.token {
         request = request.bearer_auth(token.as_str());
     }
-    let status = request.send().await?.status();
-    ensure!(status.is_success(), "{} a répondu {status}", watch.url);
+    let response = request.send().await.map_err(reqwest::Error::without_url);
+    let status = response
+        .with_context(|| format!("envoi à {}", loggable(&watch.url)))?
+        .status();
+    let target = loggable(&watch.url);
+    ensure!(status.is_success(), "{target} a répondu {status}");
     Ok(())
 }
 
@@ -106,7 +122,7 @@ impl XTools {
         tracing::info!(
             "surveillance des mentions toutes les {} s, vers {}",
             watch.interval.as_secs(),
-            watch.url
+            loggable(&watch.url)
         );
         loop {
             tokio::select! {
@@ -189,6 +205,14 @@ mod tests {
         assert_eq!(picked.iter().map(|m| &m.id).collect::<Vec<_>>(), ["2"]);
         assert!(seen.contains("3") && seen.contains("4") && !seen.contains("2"));
         assert!(pick(&mentions, &mut Seen::default(), &[], None).is_empty());
+    }
+
+    #[test]
+    fn the_webhook_address_is_logged_without_its_secrets() {
+        assert_eq!(
+            loggable("https://user:pass@host:8/hook?token=abc#x"),
+            "https://host:8/hook"
+        );
     }
 
     #[tokio::test]

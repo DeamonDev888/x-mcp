@@ -1,21 +1,45 @@
 //! Lifecycle of the `obscura serve` child process.
-use super::zombies;
+use super::{
+    diagnostics::{Journal, sanitize},
+    lock, zombies,
+};
 use crate::config::BrowserConfig;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader},
-    process::{Child, Command},
-    time::{Instant, sleep},
+    process::Child,
+    task::JoinHandle,
+    time::{Instant, sleep, timeout},
 };
 
 const START_TIMEOUT: Duration = Duration::from_secs(30);
+/// Output lines quoted when Obscura fails to start.
+const TAIL_LINES: usize = 3;
+
+/// The last lines Obscura printed.
+type Tail = Arc<Mutex<VecDeque<String>>>;
+
+/// Removed when dropped, also when the start is abandoned half way.
+struct ReadyFile(PathBuf);
+
+impl Drop for ReadyFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
 
 /// How Obscura is always started. `--stealth` is the default and is mandatory: no setting,
 /// variable or flag of this server turns it off. Keep it here. What it does depends on how
 /// Obscura was built: without its `stealth` feature, only tracker blocking (docs/STEALTH.md).
-const SERVE_ARGS: [&str; 5] = ["serve", "--stealth", "--port", "0", "--ready-file"];
+pub(super) const SERVE_ARGS: [&str; 5] = ["serve", "--stealth", "--port", "0", "--ready-file"];
 
 pub struct Process {
     child: Child,
@@ -36,9 +60,8 @@ struct Ready {
 }
 
 impl Process {
-    pub async fn start(config: &BrowserConfig) -> Result<Self> {
+    pub(super) async fn start(config: &BrowserConfig, journal: &Arc<Journal>) -> Result<Self> {
         let exe = &config.obscura_path;
-        super::download::ensure(exe).await?;
         if !exe.is_file() {
             bail!(
                 "Obscura not found at {}: set OBSCURA_PATH to obscura.exe",
@@ -49,16 +72,16 @@ impl Process {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        let ready_file = std::env::temp_dir().join(format!(
+        let ready_file = ReadyFile(std::env::temp_dir().join(format!(
             "x-mcp-obscura-{:032x}.json",
             rand::random::<u128>()
-        ));
+        )));
 
-        let mut command = Command::new(exe);
+        let mut command = super::command(exe);
         command
             // Stealth mode included, see `SERVE_ARGS`.
             .args(SERVE_ARGS)
-            .arg(&ready_file)
+            .arg(&ready_file.0)
             // Required by DOM.setFileInputFiles. Web pages still cannot reach file:// URLs.
             .arg("--allow-file-access")
             // A profile directory would hold the session cookies in plain text.
@@ -68,10 +91,8 @@ impl Process {
             .env("OBSCURA_SCRIPT_DEADLINE_MS", "45000")
             .env("OBSCURA_CDP_COMMAND_TIMEOUT_MS", "90000")
             .env("OBSCURA_NETWORK_BODY_BUFFER_BYTES", "16777216")
-            .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .stderr(Stdio::piped());
         if let Some(proxy) = &config.proxy {
             // Not `--proxy`: a command line, password included, is visible to other programs.
             command.env("OBSCURA_PROXY", proxy);
@@ -79,9 +100,6 @@ impl Process {
         if config.allow_private_network {
             command.arg("--allow-private-network");
         }
-        #[cfg(windows)]
-        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-
         let mut child = command
             .spawn()
             .with_context(|| format!("cannot start {}", exe.display()))?;
@@ -94,12 +112,20 @@ impl Process {
         let claim = child
             .id()
             .and_then(|pid| zombies::claim(&zombies::registry_dir(), pid));
-        forward_log(child.stdout.take());
-        forward_log(child.stderr.take());
+        let tail = Tail::default();
+        let readers = [
+            forward_log(child.stdout.take(), journal.clone(), tail.clone()),
+            forward_log(child.stderr.take(), journal.clone(), tail.clone()),
+        ];
 
-        let ready = wait_ready(&mut child, &ready_file).await;
-        let _ = std::fs::remove_file(&ready_file);
-        let ready = ready?;
+        let ready = match wait_ready(&mut child, &ready_file.0).await {
+            Ok(ready) => ready,
+            Err(error) => {
+                // Ended before its record is removed.
+                let _ = child.kill().await;
+                return Err(with_output(error, readers, &tail).await);
+            }
+        };
         tracing::info!(pid = child.id(), port = ready.port, "Obscura started");
         Ok(Self {
             child,
@@ -134,7 +160,7 @@ async fn wait_ready(child: &mut Child, file: &Path) -> Result<Ready> {
             return serde_json::from_str(&text).context("unexpected Obscura ready file");
         }
         if let Some(status) = child.try_wait()? {
-            bail!("Obscura stopped while starting ({status}); its output is in the debug log");
+            bail!("Obscura stopped while starting ({status})");
         }
         if Instant::now() > deadline {
             bail!("Obscura was not ready after {} s", START_TIMEOUT.as_secs());
@@ -143,14 +169,50 @@ async fn wait_ready(child: &mut Child, file: &Path) -> Result<Ready> {
     }
 }
 
-fn forward_log(pipe: Option<impl AsyncRead + Unpin + Send + 'static>) {
-    let Some(pipe) = pipe else { return };
-    tokio::spawn(async move {
+/// Adds to a start failure what Obscura last said, without anything secret.
+async fn with_output(
+    error: anyhow::Error,
+    readers: [Option<JoinHandle<()>>; 2],
+    tail: &Tail,
+) -> anyhow::Error {
+    // The pipes end with the process: give the readers the time to empty them.
+    for reader in readers.into_iter().flatten() {
+        let _ = timeout(Duration::from_secs(1), reader).await;
+    }
+    let said: Vec<String> = lock(tail)
+        .iter()
+        .map(|line| sanitize(line))
+        .filter(|line| !line.is_empty())
+        .collect();
+    if said.is_empty() {
+        error
+    } else {
+        anyhow!("{error:#}: {}", said.join(" | "))
+    }
+}
+
+/// The whole output at debug level; JavaScript errors also go to `journal`, which logs them.
+fn forward_log(
+    pipe: Option<impl AsyncRead + Unpin + Send + 'static>,
+    journal: Arc<Journal>,
+    tail: Tail,
+) -> Option<JoinHandle<()>> {
+    let pipe = pipe?;
+    Some(tokio::spawn(async move {
         let mut lines = BufReader::new(pipe).split(b'\n');
         while let Ok(Some(line)) = lines.next_segment().await {
-            tracing::debug!(target: "obscura", "{}", String::from_utf8_lossy(&line).trim_end());
+            let line = String::from_utf8_lossy(&line);
+            tracing::debug!(target: "obscura", "{}", line.trim_end());
+            journal.read(&line);
+            if !line.trim().is_empty() {
+                let mut tail = lock(&tail);
+                if tail.len() == TAIL_LINES {
+                    tail.pop_front();
+                }
+                tail.push_back(line.into_owned());
+            }
         }
-    });
+    }))
 }
 
 #[cfg(windows)]

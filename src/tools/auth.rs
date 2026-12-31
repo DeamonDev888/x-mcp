@@ -25,14 +25,16 @@ struct StatusParams {
 struct NoParams {}
 
 pub fn register(registrar: Registrar) -> Registrar {
-    let verify = "Ouvre X pour vérifier réellement la session (quelques secondes). Sinon, renvoie \
-                  le dernier état connu.";
+    let verify = "Ouvre X pour vérifier réellement la session (10 à 20 s, 90 s au plus). \
+                  Sinon, renvoie le dernier état connu.";
     registrar
         .tool(
             "x_auth_status",
             read_only("État de la session X"),
-            "Indique si le compte X est connecté et, sinon, quoi faire. À appeler après \
-             x_auth_login, ou quand un outil renvoie status = \"auth_required\".",
+            "Indique si le compte X est connecté et, sinon, quoi faire (hint). Sans verify, \
+             « unverified » veut dire que la session est enregistrée mais pas encore essayée. À \
+             appeler après x_auth_login, ou quand un outil renvoie status \"auth_required\" ou \
+             \"rate_limited\".",
             zod::object().opt("verify", describe(verify, zod::boolean()).default(false)),
             XTools::x_auth_status,
         )
@@ -41,7 +43,7 @@ pub fn register(registrar: Registrar) -> Registrar {
             adds("Se connecter à X", true),
             "Ouvre une fenêtre de connexion à X sur la machine où tourne le serveur, et répond \
              aussitôt. L'utilisateur s'y connecte lui-même ; ne lui demandez jamais son mot de \
-             passe ni ses cookies. Appelez ensuite x_auth_status pour savoir s'il a terminé.",
+             passe ni ses cookies. Demandez-lui de le faire, puis appelez x_auth_status.",
             zod::object(),
             XTools::x_auth_login,
         )

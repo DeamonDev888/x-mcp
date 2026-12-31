@@ -1,5 +1,9 @@
 //! Tools that publish: tweet, reply, quote.
-use super::{Registrar, XTools, adds, lists::done, run::now, validate};
+use super::{
+    Registrar, XTools, adds,
+    run::{done, now},
+    validate,
+};
 use litemcp::{
     protocol::CallToolResult,
     zod::{self, describe},
@@ -27,47 +31,61 @@ struct DeleteTweetParams {
 }
 
 pub fn register(registrar: Registrar) -> Registrar {
-    let text = |description| describe(description, zod::string());
+    let text = |description: &str| describe(description, zod::string());
+    let content = |what| {
+        text(&format!(
+            "{what}, 280 caractères au maximum comme X les compte (un lien vaut 23, un emoji ou \
+             un caractère CJK vaut 2)"
+        ))
+    };
+    let id = |what| text(&format!("ID numérique du tweet {what} (pas son URL)"));
     registrar
         .tool(
             "post_x_tweet",
             adds("Publier un tweet", false),
             "Publie un tweet sur le compte connecté, avec une image ou vidéo facultative, et \
-             renvoie son URL vérifiée. 280 caractères au maximum. La publication est réelle et \
-             immédiate : ne publiez que du contenu exact et voulu par l'utilisateur.",
+             renvoie son URL. La publication est réelle, publique et immédiate : n'envoyez que \
+             le texte exact voulu par l'utilisateur. L'envoi n'a pas été essayé en réel avec la \
+             nouvelle interface de X (l'ancienne le refusait à ce navigateur). En cas d'erreur \
+             « état inconnu », vérifiez sur X avant de recommencer, pour ne pas publier deux fois.",
             zod::object()
-                .field("content", text("Texte du tweet, 280 caractères au maximum"))
+                .field("content", content("Texte du tweet"))
                 .opt(
                     "media_path",
-                    text("Chemin absolu d'une image ou vidéo à joindre"),
+                    text(
+                        "Chemin absolu, sur la machine du serveur, d'une image ou vidéo à joindre",
+                    ),
                 ),
             XTools::post_x_tweet,
         )
         .tool(
             "reply_to_x_tweet",
             adds("Répondre à un tweet", false),
-            "Répond publiquement à un tweet et renvoie l'URL de la réponse. 280 caractères au \
-             maximum.",
+            "Répond publiquement à un tweet et renvoie l'URL de la réponse. Envoi non essayé en \
+             réel avec la nouvelle interface de X : après une erreur « état inconnu », vérifiez \
+             sur X avant de recommencer.",
             zod::object()
-                .field("tweet_id", text("ID numérique du tweet auquel répondre"))
-                .field("content", text("Texte de la réponse")),
+                .field("tweet_id", id("auquel répondre"))
+                .field("content", content("Texte de la réponse")),
             XTools::reply_to_x_tweet,
         )
         .tool(
             "quote_x_tweet",
             adds("Citer un tweet", false),
-            "Cite un tweet (repost avec commentaire) et renvoie l'URL de la citation. 280 \
-             caractères au maximum.",
+            "Cite un tweet (repost avec commentaire) et renvoie l'URL de la citation. Envoi non \
+             essayé en réel avec la nouvelle interface de X : après une erreur « état inconnu », \
+             vérifiez sur X avant de recommencer.",
             zod::object()
-                .field("tweet_id", text("ID numérique du tweet à citer"))
-                .field("content", text("Commentaire à ajouter")),
+                .field("tweet_id", id("à citer"))
+                .field("content", content("Commentaire à ajouter")),
             XTools::quote_x_tweet,
         )
         .tool(
             "delete_x_tweet",
             adds("Supprimer un tweet", true).destructive(true),
-            "Supprime définitivement un tweet ou une réponse appartenant au compte connecté.",
-            zod::object().field("tweet_id", text("ID numérique du tweet à supprimer")),
+            "Supprime définitivement un tweet ou une réponse du compte connecté. Irréversible : \
+             confirmez l'ID avec l'utilisateur. Non essayé en réel.",
+            zod::object().field("tweet_id", id("à supprimer")),
             XTools::delete_x_tweet,
         )
 }
@@ -87,7 +105,7 @@ impl XTools {
                 "fixup_url": fixup_url(&url),
                 "action": "post_tweet",
                 "has_media": media.is_some(),
-                "status": "VERIFIED_IN_PROD",
+                "status": "CONFIRMED",
                 "timestamp": now(),
             }))
         };

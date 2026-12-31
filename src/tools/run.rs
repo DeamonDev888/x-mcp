@@ -15,6 +15,7 @@ use std::{convert::Infallible, sync::Arc, time::Duration};
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 use tokio_util::sync::CancellationToken;
 
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 const COOKIES_TIMEOUT: Duration = Duration::from_secs(5);
 const HEARTBEAT: Duration = if cfg!(test) {
@@ -112,7 +113,10 @@ impl XTools {
                 "{stop} pendant l'action : son état est inconnu, elle a pu aboutir. \
                  Vérifiez sur X avant de recommencer"
             ),
-            stop => anyhow!("{stop} pendant la lecture de X"),
+            stop => anyhow!(
+                "{stop} pendant la lecture de X : réessayez ; si cela persiste, redémarrez le \
+                 navigateur (x_browser_control, action « restart »)"
+            ),
         })
     }
 }
@@ -220,6 +224,19 @@ pub fn now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
+/// The answer of a write that was confirmed.
+pub fn done(action: &str, key: &str, target: &str) -> Value {
+    json!({ "success": true, "action": action, key: target, "timestamp": now() })
+}
+
+/// Says so when X already was as asked and nothing was submitted.
+pub fn already(mut value: Value, unchanged: bool) -> Value {
+    if unchanged {
+        value["already"] = true.into();
+    }
+    value
+}
+
 pub fn success(value: &Value) -> CallToolResult {
     CallToolResult::from_content([ContentBlock::text(format!("{value:#}"))])
 }
@@ -232,6 +249,15 @@ pub fn failure(value: &Value) -> CallToolResult {
 }
 
 impl XTools {
+    /// `on_x` for a change to the account.
+    pub(super) async fn write<T>(
+        &self,
+        ct: &CancellationToken,
+        op: impl AsyncFn(&XScraper) -> Result<T>,
+    ) -> Result<T> {
+        self.on_x(Access::Write, WRITE_TIMEOUT, ct, op).await
+    }
+
     pub(super) fn respond(&self, tool: &str, result: Result<Value>) -> CallToolResult {
         match result {
             Ok(value) => success(&value),
@@ -249,7 +275,12 @@ impl XTools {
             "timestamp": now(),
         });
         if let Some(auth) = error.downcast_ref::<AuthError>() {
-            value["status"] = "auth_required".into();
+            // Signing in again would not lift a rate limit: only waiting does.
+            value["status"] = if auth.state == AuthState::RateLimited {
+                "rate_limited".into()
+            } else {
+                "auth_required".into()
+            };
             value["auth_state"] = json!(auth.state);
             value["hint"] = self
                 .session
@@ -400,6 +431,13 @@ mod tests {
             assert!(text.contains(expected), "{expected} : {text}");
         }
         assert!(!text.contains(OLD));
+
+        let limited = state.error(
+            "like_x_tweet",
+            &AuthError::new(AuthState::RateLimited).into(),
+        );
+        let text = serde_json::to_string(&limited.content).unwrap();
+        assert!(!text.contains("auth_required"), "{text}");
     }
 
     #[tokio::test]

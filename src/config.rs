@@ -11,13 +11,23 @@ use std::{
 use zeroize::Zeroizing;
 
 /// Where mentions are posted, and whose.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WatchConfig {
     pub url: String,
     pub token: Option<Zeroizing<String>>,
     pub allow: Vec<String>,
     pub interval: Duration,
     pub seen_file: PathBuf,
+}
+
+/// The URL can carry a credential and the token is one: neither is ever printed.
+impl std::fmt::Debug for WatchConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WatchConfig")
+            .field("allow", &self.allow)
+            .field("interval", &self.interval)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone)]

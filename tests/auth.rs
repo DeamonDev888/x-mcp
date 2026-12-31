@@ -6,7 +6,6 @@ use axum::{
     routing::get,
 };
 use std::{
-    collections::BTreeSet,
     fs::{self, File},
     path::{Path, PathBuf},
     sync::{
@@ -44,6 +43,11 @@ impl Dir {
         self.0.join("session.dat")
     }
 
+    /// Sign-in profiles of this test alone: other runs have windows of their own.
+    fn profile_root(&self) -> PathBuf {
+        self.0.join("profiles")
+    }
+
     /// The browser path is wrong, so that no test opens a window by accident.
     fn config(&self) -> AuthConfig {
         AuthConfig {
@@ -63,14 +67,18 @@ impl Drop for Dir {
     }
 }
 
+fn options(config: &AuthConfig) -> TestOptions {
+    let dir = config.session_file.parent().unwrap();
+    TestOptions {
+        headless: true,
+        profile_root: dir.join("profiles"),
+        ..Default::default()
+    }
+}
+
 fn open(config: AuthConfig) -> Arc<SessionManager> {
-    SessionManager::with_options(
-        config,
-        TestOptions {
-            headless: true,
-            ..Default::default()
-        },
-    )
+    let options = options(&config);
+    SessionManager::with_options(config, options)
 }
 
 fn refusal(manager: &SessionManager) -> AuthError {
@@ -238,8 +246,8 @@ fn late_reports_do_not_touch_a_newer_session() {
 fn rate_limit_ends_by_itself() {
     let dir = Dir::new();
     let options = TestOptions {
-        headless: true,
         rate_limit_backoff: Duration::from_millis(400),
+        ..options(&dir.config())
     };
     let manager = SessionManager::with_options(dir.config(), options);
     manager.import(session(TOKEN, CT0)).unwrap();
@@ -345,25 +353,11 @@ fn missing_browser_is_explained() {
 
 static BROWSER: Mutex<()> = Mutex::const_new(());
 
-fn profiles() -> BTreeSet<PathBuf> {
-    fs::read_dir(std::env::temp_dir())
-        .unwrap()
-        .filter_map(|entry| Some(entry.ok()?.path()))
-        .filter(|path| {
-            path.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("x-mcp-login-")
-        })
-        .collect()
-}
-
 /// A sign-in page on the loopback interface.
 struct Site {
     dir: Dir,
     url: String,
     visits: Arc<AtomicUsize>,
-    before: BTreeSet<PathBuf>,
     _turn: MutexGuard<'static, ()>,
 }
 
@@ -397,7 +391,6 @@ impl Site {
             dir: Dir::new(),
             url,
             visits,
-            before: profiles(),
             _turn: turn,
         }
     }
@@ -416,7 +409,10 @@ impl Site {
     }
 
     fn assert_no_profile_left(&self) {
-        let left: Vec<_> = profiles().difference(&self.before).cloned().collect();
+        let left: Vec<_> = fs::read_dir(self.dir.profile_root())
+            .expect("a window was opened")
+            .map(|entry| entry.unwrap().path())
+            .collect();
         assert!(left.is_empty(), "{left:?}");
     }
 }
@@ -529,9 +525,11 @@ async fn shutdown_closes_the_window() {
 
 #[tokio::test]
 async fn next_start_deletes_only_abandoned_profiles() {
-    let _turn = BROWSER.lock().await;
+    let dir = Dir::new();
+    let root = dir.profile_root();
+    fs::create_dir(&root).unwrap();
     let plant = |name: String| {
-        let dir = std::env::temp_dir().join(name);
+        let dir = root.join(name);
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join("Cookies"), "x").unwrap();
         let lock = File::create_new(dir.with_extension("lock")).unwrap();
@@ -544,15 +542,10 @@ async fn next_start_deletes_only_abandoned_profiles() {
     held.lock().unwrap();
     let (foreign, _) = plant(format!("x-mcp-login-foreign-{id:x}"));
 
-    let dir = Dir::new();
     let _manager = open(dir.config());
     let gone = |path: &Path| !path.exists() && !path.with_extension("lock").exists();
     until("cleanup", || gone(&abandoned)).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(in_use.join("Cookies").exists() && foreign.join("Cookies").exists());
     drop(held);
-    for path in [in_use, foreign] {
-        let _ = fs::remove_dir_all(&path);
-        let _ = fs::remove_file(path.with_extension("lock"));
-    }
 }

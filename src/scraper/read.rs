@@ -126,7 +126,7 @@ impl XScraper {
         self.goto(&format!("/i/web/status/{id}")).await?;
         let mut all = Vec::new();
         if self.wait_for_tweets().await? {
-            self.pause(1000, 2000).await;
+            self.pause(500, 1000).await;
             all = self.collect_thread(limit + 10).await?;
         }
         let title = self.page.title().await?;
@@ -137,7 +137,7 @@ impl XScraper {
         self.goto(path).await?;
         let mut tweets = Vec::new();
         if self.wait_for_tweets().await? {
-            self.pause(1000, 2000).await;
+            self.pause(500, 1000).await;
             tweets = self.collect(limit).await?;
         }
         Ok(Timeline {
@@ -148,8 +148,9 @@ impl XScraper {
 
     /// `false` when X says there is nothing to show; an error when it shows anything else.
     async fn wait_for_tweets(&self) -> Result<bool> {
-        let deadline = Instant::now() + secs(30);
+        let mut deadline = Instant::now() + secs(30);
         let mut seen = 0;
+        let mut reloaded = false;
         loop {
             let state = self.state().await;
             let expired = Instant::now() >= deadline;
@@ -172,6 +173,13 @@ impl XScraper {
                     }
                 }
                 Ok(state) if state.tweets > 0 => return Ok(true),
+                // X's "Error" page is usually passing: load it once more.
+                Ok(state) if !reloaded && state.title.ends_with("/ Error") => {
+                    reloaded = true;
+                    self.pause(2000, 3000).await;
+                    self.page.reload().await?;
+                    deadline = Instant::now() + secs(30);
+                }
                 Ok(state) if expired => {
                     bail!(
                         "ni tweet ni message reconnu après 30 s (page « {} », {})",

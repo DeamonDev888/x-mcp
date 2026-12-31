@@ -3,8 +3,10 @@ use super::*;
 use chrono::Utc;
 use std::path::Path;
 
-const TEXTAREA: &str = r#"[data-testid="tweetTextarea_0"]"#;
-const PREVIEW: &str = r#"[data-testid="attachments"] img, [data-testid="attachments"] video, [data-testid="removeMedia"]"#;
+// The second forms are those of X's newer front end: plain text areas, previews held in memory.
+const TEXTAREA: &str =
+    r#"[data-testid="tweetTextarea_0"], [role="dialog"] textarea, main textarea[aria-label]"#;
+const PREVIEW: &str = r#"[data-testid="attachments"] img, [data-testid="attachments"] video, [data-testid="removeMedia"], img[src^="blob:"], video[src^="blob:"]"#;
 
 /// Length as X counts it: a link is 23, most scripts outside Latin weigh 2 per character.
 fn weight(word: &str) -> usize {
@@ -172,7 +174,7 @@ impl XScraper {
         let id = checked(tweet_id, content)?;
         self.require_session().await?;
         self.open_repost_menu(id).await?;
-        let quote = ["Quote", "Citer"].map(|text| Sel::text(r#"[role="menuitem"]"#, text));
+        let quote = menu_items(&["Quote", "Citer"]);
         self.expect_first("option Citer", secs(5), &quote)
             .await?
             .click()
@@ -211,7 +213,7 @@ impl XScraper {
     }
 
     async fn attach(&self, composer: &Element, path: &Path) -> Result<()> {
-        let input = r#"input[type="file"][data-testid="fileInput"]"#;
+        let input = r#"input[type="file"]"#;
         let input = self
             .expect("champ d'envoi de média", secs(10), || {
                 first_in(composer, input)
@@ -228,7 +230,8 @@ impl XScraper {
                 path.display()
             );
         }
-        self.pause(2000, 4000).await;
+        // X processes the file; the Post button stays disabled meanwhile.
+        self.pause(1000, 2000).await;
         Ok(())
     }
 
@@ -244,7 +247,17 @@ impl XScraper {
         let expected = &squash(content);
         let held = self
             .poll(secs(15), || async move {
-                let text: String = area.call(js::TEXT, Value::Null).await?;
+                // A text area holds what was typed in its value, an editor in its content.
+                let typed: Option<String> = area
+                    .call(
+                        "el => el.localName === 'textarea' ? el.value : null",
+                        Value::Null,
+                    )
+                    .await?;
+                let text: String = match typed {
+                    Some(typed) => typed,
+                    None => area.call(js::TEXT, Value::Null).await?,
+                };
                 Ok((squash(&text) == *expected).then_some(()))
             })
             .await?;
@@ -339,16 +352,14 @@ impl XScraper {
         self.require_session().await?;
         let article = self.open_tweet(id).await?;
         self.check_session().await?;
-        first_in(&article, r#"[data-testid="caret"]"#)
+        let menu = r#"[data-testid="caret"], button[aria-haspopup="menu"][aria-label="More"], button[aria-haspopup="menu"][aria-label="Plus"]"#;
+        first_in(&article, menu)
             .await?
             .context("menu du tweet introuvable")?
             .click()
             .await?;
         self.pause(400, 800).await;
-        let delete_item = [
-            Sel::text(r#"[role="menuitem"]"#, "Delete"),
-            Sel::text(r#"[role="menuitem"]"#, "Supprimer"),
-        ];
+        let delete_item = menu_items(&["Delete", "Supprimer"]);
         self.expect_first(
             "option Supprimer introuvable (ce tweet appartient-il à votre compte ?)",
             secs(5),
@@ -358,33 +369,44 @@ impl XScraper {
         .click()
         .await?;
         self.pause(400, 800).await;
-        let confirm = [
-            Sel::css(r#"[data-testid="confirmationSheetConfirm"]"#),
-            Sel::text(BUTTON, "Delete"),
-            Sel::text(BUTTON, "Supprimer"),
-        ];
         let confirm = self
-            .expect_first("confirmation de suppression", secs(5), &confirm)
-            .await?;
-        self.submit(&confirm, "suppression du tweet").await?;
-        let gone = self
-            .poll(secs(10), || async {
-                if self.find_tweet(id).await?.is_none() {
-                    return Ok(Some(()));
-                }
-                if let Ok(Some(toast)) = self.toast().await {
-                    let lower = toast.text.to_lowercase();
-                    if lower.contains("deleted") || lower.contains("supprim") {
-                        return Ok(Some(()));
-                    }
-                }
-                Ok(None)
+            .expect("confirmation de suppression", secs(5), || {
+                self.confirm_button(&["Delete", "Supprimer"])
             })
             .await?;
-        if gone.is_some() {
+        let action = "suppression du tweet";
+        let mut gone = false;
+        let responses = self
+            .page
+            .capture_responses(&["/DeleteTweet", "/TweetDelete"], async {
+                self.submit(&confirm, action).await?;
+                let removed = || async {
+                    if let Ok(Some(toast)) = self.toast().await {
+                        let lower = toast.text.to_lowercase();
+                        if lower.contains("deleted") || lower.contains("supprim") {
+                            return Ok(Some(()));
+                        }
+                    }
+                    // A lost session or an error page shows no tweet either.
+                    let state = self.state().await?;
+                    let failed = state.notice.is_some_and(|n| n.kind == NoticeKind::Error);
+                    if !state.signed_in || failed {
+                        return Ok(None);
+                    }
+                    Ok(self.find_tweet(id).await?.is_none().then_some(()))
+                };
+                gone = matches!(self.poll(secs(10), removed).await, Ok(Some(())));
+                Ok(())
+            })
+            .await?;
+        // X takes the tweet off the page at once, even when it then refuses.
+        if let Some(why) = api_refusal(&responses) {
+            bail!("{action} refusée par X, le tweet est toujours en ligne : {why}");
+        }
+        if gone || api_accepted(&responses) {
             Ok(())
         } else {
-            Err(self.unconfirmed("suppression du tweet").await)
+            Err(self.unconfirmed(action).await)
         }
     }
 

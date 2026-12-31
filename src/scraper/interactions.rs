@@ -11,110 +11,166 @@ const REPOST: &str =
 const REPOSTED: &str =
     r#"[data-testid="unretweet"], [data-engagement-action="retweet"] button[aria-pressed="true"]"#;
 
-/// "-cancel" is a pending request to a protected account.
-const FOLLOWED: &[&str] = &["-unfollow", "-cancel"];
+/// Where we stand with an account, as told by its follow button.
+#[derive(Debug, Clone, Copy)]
+enum Relation {
+    NotFollowed,
+    Followed,
+    /// A pending request to a protected account.
+    Requested,
+}
+
+impl Relation {
+    /// End of the button's `data-testid`, in the older interface.
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::NotFollowed => "-follow",
+            Self::Followed => "-unfollow",
+            Self::Requested => "-cancel",
+        }
+    }
+
+    /// The button's accessible name in the newer interface, in English and French.
+    fn names(self, user: &str) -> Vec<String> {
+        let patterns: &[&str] = match self {
+            Self::NotFollowed => &[
+                "Follow @",
+                "Follow back @",
+                "Suivre @",
+                "Suivre en retour @",
+            ],
+            Self::Followed => &[
+                "Unfollow @",
+                "Following @",
+                "Se désabonner de @",
+                "Se désabonner @",
+                "Ne plus suivre @",
+                "Abonné à @",
+            ],
+            Self::Requested => &[
+                "Cancel follow request for @",
+                "Annuler la demande d'abonnement à @",
+                "Annuler la demande d’abonnement à @",
+                "Annuler la demande de suivi de @",
+            ],
+        };
+        patterns.iter().map(|p| format!("{p}{user}")).collect()
+    }
+}
+
+const ANY: &[Relation] = &[
+    Relation::NotFollowed,
+    Relation::Followed,
+    Relation::Requested,
+];
+const FOLLOWED: &[Relation] = &[Relation::Followed, Relation::Requested];
+const NOT_FOLLOWED: &[Relation] = &[Relation::NotFollowed];
+
+/// The Like or Repost button of a tweet: which state is wanted, and how to say it.
+struct Switch {
+    wanted: &'static str,
+    other: &'static str,
+    missing: &'static str,
+    action: &'static str,
+    /// Menu entries that confirm the click; none when the button acts at once.
+    confirm: Vec<Sel>,
+}
 
 impl XScraper {
     pub async fn like(&self, tweet_id: &str) -> Result<()> {
-        let id = valid_id(tweet_id)?;
-        self.require_session().await?;
-        let article = self.open_tweet(id).await?;
-        if first_in(&article, LIKED).await?.is_some() {
-            return Ok(());
-        }
-        let button = first_in(&article, LIKE)
-            .await?
-            .context("bouton J'aime introuvable")?;
-        self.submit(&button, "J'aime").await?;
-        self.settled("J'aime", || self.tweet_shows(id, LIKED)).await
+        self.switch(
+            tweet_id,
+            Switch {
+                wanted: LIKED,
+                other: LIKE,
+                missing: "bouton J'aime introuvable",
+                action: "J'aime",
+                confirm: Vec::new(),
+            },
+        )
+        .await
     }
 
     pub async fn unlike(&self, tweet_id: &str) -> Result<()> {
-        let id = valid_id(tweet_id)?;
-        self.require_session().await?;
-        let article = self.open_tweet(id).await?;
-        if first_in(&article, LIKE).await?.is_some() {
-            return Ok(());
-        }
-        let button = first_in(&article, LIKED)
-            .await?
-            .context("bouton Retirer J'aime introuvable")?;
-        self.submit(&button, "retrait du J'aime").await?;
-        self.settled("retrait du J'aime", || self.tweet_shows(id, LIKE))
-            .await
+        self.switch(
+            tweet_id,
+            Switch {
+                wanted: LIKE,
+                other: LIKED,
+                missing: "bouton Retirer J'aime introuvable",
+                action: "retrait du J'aime",
+                confirm: Vec::new(),
+            },
+        )
+        .await
     }
 
     pub async fn retweet(&self, tweet_id: &str) -> Result<()> {
-        let id = valid_id(tweet_id)?;
-        self.require_session().await?;
-        let article = self.open_tweet(id).await?;
-        if first_in(&article, REPOSTED).await?.is_some() {
-            return Ok(());
-        }
-        self.check_session().await?;
-        first_in(&article, REPOST)
-            .await?
-            .context("bouton Reposter introuvable")?
-            .click()
-            .await?;
-        self.pause(500, 1000).await;
-        let confirm = [
-            Sel::css(r#"[data-testid="retweetConfirm"]"#),
-            Sel::text(r#"[role="menuitem"]"#, "Repost"),
-        ];
-        let confirm = self
-            .expect_first("confirmation du repost", secs(5), &confirm)
-            .await?;
-        self.submit(&confirm, "repost").await?;
-        self.settled("repost", || self.tweet_shows(id, REPOSTED))
-            .await
+        let mut confirm = vec![Sel::css(r#"[data-testid="retweetConfirm"]"#)];
+        confirm.extend(menu_items(&["Repost", "Reposter"]));
+        self.switch(
+            tweet_id,
+            Switch {
+                wanted: REPOSTED,
+                other: REPOST,
+                missing: "bouton Reposter introuvable",
+                action: "repost",
+                confirm,
+            },
+        )
+        .await
     }
 
     pub async fn unretweet(&self, tweet_id: &str) -> Result<()> {
+        let mut confirm = vec![Sel::css(r#"[data-testid="unretweetConfirm"]"#)];
+        confirm.extend(menu_items(&["Undo repost", "Annuler le repost"]));
+        self.switch(
+            tweet_id,
+            Switch {
+                wanted: REPOST,
+                other: REPOSTED,
+                missing: "bouton Annuler le repost introuvable",
+                action: "annulation du repost",
+                confirm,
+            },
+        )
+        .await
+    }
+
+    async fn switch(&self, tweet_id: &str, switch: Switch) -> Result<()> {
         let id = valid_id(tweet_id)?;
         self.require_session().await?;
         let article = self.open_tweet(id).await?;
-        if first_in(&article, REPOST).await?.is_some() {
-            return Ok(());
+        if first_in(&article, switch.wanted).await?.is_some() {
+            return self.unchanged();
         }
-        self.check_session().await?;
-        first_in(&article, REPOSTED)
+        let button = first_in(&article, switch.other)
             .await?
-            .context("bouton Annuler le repost introuvable")?
-            .click()
-            .await?;
-        self.pause(500, 1000).await;
-        let confirm = [
-            Sel::css(r#"[data-testid="unretweetConfirm"]"#),
-            Sel::text(r#"[role="menuitem"]"#, "Undo repost"),
-            Sel::text(r#"[role="menuitem"]"#, "Annuler le repost"),
-        ];
-        let confirm = self
-            .expect_first("confirmation d'annulation du repost", secs(5), &confirm)
-            .await?;
-        self.submit(&confirm, "annulation du repost").await?;
-        self.settled("annulation du repost", || self.tweet_shows(id, REPOST))
+            .context(switch.missing)?;
+        let action = switch.action;
+        if switch.confirm.is_empty() {
+            self.submit(&button, action).await?;
+        } else {
+            self.check_session().await?;
+            button.click().await?;
+            self.pause(500, 1000).await;
+            let what = format!("confirmation ({action})");
+            let confirm = self.expect_first(&what, secs(5), &switch.confirm).await?;
+            self.submit(&confirm, action).await?;
+        }
+        self.settled(action, || self.tweet_shows(id, switch.wanted))
             .await
     }
 
     pub async fn follow(&self, username: &str) -> Result<()> {
         let user = valid_username(username)?;
-        self.require_session().await?;
-        self.goto(&format!("/{user}")).await?;
         let what = format!("bouton Suivre de @{user}");
-        self.expect(&what, secs(20), || {
-            self.follow_button(user, &["-follow", "-unfollow", "-cancel"])
-        })
-        .await?;
-        if self.follow_button(user, FOLLOWED).await?.is_some() {
-            return Ok(());
-        }
-        self.pause(2000, 4000).await;
-        self.dismiss_overlays().await?;
-        let button = self
-            .follow_button(user, &["-follow"])
+        let Some(button) = self
+            .relation_button(user, &what, FOLLOWED, NOT_FOLLOWED)
             .await?
-            .context(what)?;
+        else {
+            return self.unchanged();
+        };
         let action = format!("abonnement à @{user}");
         self.submit(&button, &action).await?;
         self.settled(&action, || self.follow_button(user, FOLLOWED))
@@ -123,39 +179,62 @@ impl XScraper {
 
     pub async fn unfollow(&self, username: &str) -> Result<()> {
         let user = valid_username(username)?;
-        self.require_session().await?;
-        self.goto(&format!("/{user}")).await?;
         let what = format!("bouton Se désabonner de @{user}");
-        self.expect(&what, secs(20), || {
-            self.follow_button(user, &["-follow", "-unfollow", "-cancel"])
-        })
-        .await?;
-        if self.follow_button(user, &["-follow"]).await?.is_some() {
-            return Ok(());
-        }
-        self.pause(1500, 2500).await;
-        self.dismiss_overlays().await?;
-        let button = self.follow_button(user, FOLLOWED).await?.context(what)?;
+        let Some(button) = self
+            .relation_button(user, &what, NOT_FOLLOWED, FOLLOWED)
+            .await?
+        else {
+            return self.unchanged();
+        };
         self.check_session().await?;
         button.click().await?;
         self.pause(500, 1000).await;
-        let confirm = [
-            Sel::css(r#"[data-testid="confirmationSheetConfirm"]"#),
-            Sel::text(BUTTON, "Unfollow"),
-            Sel::text(BUTTON, "Se désabonner"),
+        // The dialog's own button: the page under it may have one reading the same.
+        // "Discard" withdraws a pending request.
+        let labels = [
+            "Unfollow",
+            "Discard",
+            "Se désabonner",
+            "Ne plus suivre",
+            "Abandonner",
+            "Supprimer",
         ];
         let confirm = self
-            .expect_first("confirmation de désabonnement", secs(5), &confirm)
+            .expect("confirmation de désabonnement", secs(5), || {
+                self.confirm_button(&labels)
+            })
             .await?;
         let action = format!("désabonnement de @{user}");
         self.submit(&confirm, &action).await?;
-        self.settled(&action, || self.follow_button(user, &["-follow"]))
+        self.settled(&action, || self.follow_button(user, NOT_FOLLOWED))
             .await
     }
 
+    /// Opens the profile and returns the follow button to click; `None` if it already is in one
+    /// of the `done` states.
+    async fn relation_button(
+        &self,
+        user: &str,
+        what: &str,
+        done: &[Relation],
+        from: &[Relation],
+    ) -> Result<Option<Element>> {
+        self.require_session().await?;
+        self.goto(&format!("/{user}")).await?;
+        self.expect(what, secs(20), || self.follow_button(user, ANY))
+            .await?;
+        if self.follow_button(user, done).await?.is_some() {
+            return Ok(None);
+        }
+        self.pause(800, 1500).await;
+        self.dismiss_overlays().await?;
+        let button = self.follow_button(user, from).await?;
+        button.context(what.to_owned()).map(Some)
+    }
+
     /// Button of this very account: suggestions on the page have their own, naming other handles.
-    async fn follow_button(&self, user: &str, suffixes: &[&str]) -> Result<Option<Element>> {
-        for suffix in suffixes {
+    async fn follow_button(&self, user: &str, relations: &[Relation]) -> Result<Option<Element>> {
+        for suffix in relations.iter().map(|r| r.suffix()) {
             for button in self
                 .page
                 .find_all(Sel::css(format!(r#"[data-testid$="{suffix}"]"#)))
@@ -168,7 +247,8 @@ impl XScraper {
                 }
             }
         }
-        Ok(None)
+        let names: Vec<String> = relations.iter().flat_map(|r| r.names(user)).collect();
+        self.exact("button[aria-label]", &names).await
     }
 
     /// Opens the Repost / Quote menu of a tweet, already reposted or not.
@@ -185,7 +265,7 @@ impl XScraper {
     }
 
     /// Looks the tweet up again: the page may have re-rendered it.
-    async fn tweet_shows(&self, tweet_id: &str, css: &str) -> Result<Option<Element>> {
+    pub(super) async fn tweet_shows(&self, tweet_id: &str, css: &str) -> Result<Option<Element>> {
         match self.find_tweet(tweet_id).await? {
             Some(article) => first_in(&article, css).await,
             None => Ok(None),

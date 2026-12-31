@@ -19,7 +19,7 @@ pub fn text<'a>(name: &str, value: &'a str) -> Result<&'a str> {
 pub fn id<'a>(name: &str, value: &'a str) -> Result<&'a str> {
     let value = value.trim();
     ensure!(
-        !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()),
+        (1..=20).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit()),
         "{name} doit être un ID numérique (reçu : {value:?})"
     );
     Ok(value)
@@ -30,8 +30,9 @@ pub fn username(value: &str) -> Result<&str> {
     let name = value.trim();
     let name = name.strip_prefix('@').unwrap_or(name);
     ensure!(
-        !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
-        "nom d'utilisateur invalide : {value:?}"
+        (1..=15).contains(&name.len())
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+        "nom d'utilisateur invalide : {value:?} (1 à 15 lettres, chiffres ou _, sans URL)"
     );
     Ok(name)
 }
@@ -43,10 +44,15 @@ pub fn usernames(values: &[String]) -> Result<Vec<String>> {
         "{} utilisateurs demandés, maximum {MAX_BULK_USERS} par appel",
         values.len()
     );
-    values
-        .iter()
-        .map(|value| username(value).map(str::to_owned))
-        .collect()
+    let mut names: Vec<String> = Vec::with_capacity(values.len());
+    for value in values {
+        let name = username(value)?;
+        // X ignores case: the same account is not worth a second page.
+        if !names.iter().any(|known| known.eq_ignore_ascii_case(name)) {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(names)
 }
 
 /// Measured as X does, so that an accepted text is never split into a thread.
@@ -58,6 +64,53 @@ pub fn tweet(content: &str) -> Result<&str> {
          caractère CJK ou un emoji 2)"
     );
     Ok(content)
+}
+
+/// The limits of X's own forms, checked here so that nothing is opened for a refused value.
+fn at_most(what: &str, value: Option<&str>, max: usize) -> Result<()> {
+    let length = value.map_or(0, |v| v.chars().count());
+    ensure!(
+        length <= max,
+        "{what} : {length} caractères, maximum {max} caractères"
+    );
+    Ok(())
+}
+
+pub fn list_fields(name: Option<&str>, description: Option<&str>) -> Result<()> {
+    if let Some(name) = name {
+        at_most("name", Some(text("name", name)?.trim()), 25)?;
+    }
+    at_most("description", description, 100)
+}
+
+pub fn profile_fields(
+    name: Option<&str>,
+    bio: Option<&str>,
+    location: Option<&str>,
+    website: Option<&str>,
+) -> Result<()> {
+    changes(&[
+        name.is_some(),
+        bio.is_some(),
+        location.is_some(),
+        website.is_some(),
+    ])?;
+    if let Some(name) = name {
+        text("name", name)?;
+    }
+    at_most("name", name, 50)?;
+    at_most("bio", bio, 160)?;
+    at_most("location", location, 30)?;
+    at_most("website", website, 100)
+}
+
+/// Refuses an update that names nothing to change.
+pub fn changes(given: &[bool]) -> Result<()> {
+    ensure!(
+        given.contains(&true),
+        "aucun champ à modifier : donnez-en au moins un"
+    );
+    Ok(())
 }
 
 pub fn media(path: &str) -> Result<&Path> {
@@ -104,8 +157,23 @@ mod tests {
     }
 
     #[test]
+    fn form_limits_are_those_of_x() {
+        assert!(username(&"a".repeat(16)).is_err());
+        assert!(id("tweet_id", &"1".repeat(21)).is_err());
+        assert!(list_fields(Some(&"é".repeat(25)), Some(&"é".repeat(100))).is_ok());
+        assert!(list_fields(Some(" "), None).is_err());
+        assert!(list_fields(None, Some(&"a".repeat(101))).is_err());
+        // An empty string clears a field, except the name.
+        assert!(profile_fields(None, Some(""), None, None).is_ok());
+        assert!(profile_fields(Some(""), None, None, None).is_err());
+        assert!(profile_fields(None, None, None, None).is_err());
+    }
+
+    #[test]
     fn bulk_size_is_bounded() {
-        let users = |n| vec!["user".to_string(); n];
+        let users = |n| (0..n).map(|i| format!("user{i}")).collect::<Vec<_>>();
+        let twice = ["a", "@A", "b"].map(String::from);
+        assert_eq!(usernames(&twice).unwrap(), ["a", "b"]);
         assert!(usernames(&users(0)).is_err());
         assert_eq!(usernames(&users(20)).unwrap().len(), 20);
         assert!(usernames(&users(21)).is_err());

@@ -3,24 +3,22 @@ use super::{
     Registrar, XTools,
     account::listing,
     adds, read_only,
-    run::{Access, failure, now, success},
+    run::{Access, WRITE_TIMEOUT, already, done, failure, now, success},
     scrape::SCRAPE_TIMEOUT,
     validate,
 };
 use crate::{scraper::XScraper, types::BatchResult};
-use anyhow::Result;
 use litemcp::{
     protocol::CallToolResult,
     zod::{self, describe},
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
-pub const WRITE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// Added to `WRITE_TIMEOUT` for each user of a bulk call.
-const BULK_USER_TIMEOUT: Duration = Duration::from_secs(45);
+const BULK_USER_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[derive(Deserialize)]
 struct NoParams {}
@@ -64,123 +62,108 @@ struct BulkAddParams {
 }
 
 pub fn register(registrar: Registrar) -> Registrar {
-    let list = || {
-        describe(
-            "ID numérique de la liste (préférable) ou son nom exact",
-            zod::string(),
-        )
-    };
+    let text = |description| describe(description, zod::string());
+    let list =
+        || text("ID numérique de la liste (préférable, voir list_user_lists) ou son nom exact");
+    let list_id = || text("ID numérique de la liste, donné par list_user_lists");
     registrar
         .tool(
             "list_user_lists",
             read_only("Mes listes"),
-            "Énumère les listes X du compte avec leur ID numérique. À appeler avant toute autre \
-             opération sur une liste, et à nouveau si une liste est introuvable : les ID ont pu \
-             changer.",
+            "Énumère les listes du compte : id, name, url, member_count (null si inconnu) et \
+             mode. À appeler avant toute autre opération sur une liste, et à nouveau si une \
+             liste est introuvable.",
             zod::object(),
             XTools::list_user_lists,
         )
         .tool(
             "create_x_list",
             adds("Créer une liste", false),
-            "Crée une liste X et renvoie son ID numérique.",
+            "Crée une liste X et renvoie son ID numérique. La liste est publique sauf avec \
+             private: true.",
             zod::object()
-                .field("name", describe("Nom de la liste", zod::string()))
+                .field("name", text("Nom de la liste, 1 à 25 caractères"))
                 .opt(
                     "description",
-                    describe("Description de la liste", zod::string()),
+                    text("Description, 100 caractères au maximum"),
                 )
                 .opt(
                     "private",
-                    describe("Rend la liste privée", zod::boolean()).default(false),
+                    describe("Crée la liste privée", zod::boolean()).default(false),
                 ),
             XTools::create_x_list,
         )
         .tool(
             "delete_x_list",
             adds("Supprimer une liste", true).destructive(true),
-            "Supprime définitivement une liste X du compte. Vérifiez l'ID avec list_user_lists \
-             avant l'appel.",
-            zod::object().field(
-                "list_id",
-                describe("ID numérique de la liste à supprimer", zod::string()),
-            ),
+            "Supprime définitivement une liste du compte. Irréversible : vérifiez l'ID et le nom \
+             avec list_user_lists avant l'appel.",
+            zod::object().field("list_id", list_id()),
             XTools::delete_x_list,
         )
         .tool(
             "add_user_to_x_list",
             adds("Ajouter à une liste", true),
-            "Ajoute un utilisateur à une liste X du compte. Préférez l'ID numérique au nom : des \
-             noms peuvent être en double ou contenir des caractères invisibles. Appelez \
-             list_user_lists d'abord pour connaître les ID.",
+            "Ajoute un compte à une de vos listes. Préférez l'ID numérique au nom : deux listes \
+             peuvent porter le même nom.",
             zod::object()
-                .field(
-                    "username",
-                    describe("Utilisateur à ajouter (sans @)", zod::string()),
-                )
+                .field("username", text("Compte à ajouter (sans @, pas d'URL)"))
                 .field("list_identifier", list()),
             XTools::add_user_to_x_list,
         )
         .tool(
             "list_x_list_members",
             read_only("Membres d'une liste"),
-            "Comptes membres d'une liste X.",
-            zod::object()
-                .field(
-                    "list_id",
-                    describe("ID numérique de la liste", zod::string()),
+            "Comptes membres d'une liste X. La liste renvoyée peut être partielle.",
+            zod::object().field("list_id", list_id()).opt(
+                "limit",
+                describe(
+                    "Nombre maximum de comptes, ramené entre 1 et 100",
+                    zod::number(),
                 )
-                .opt(
-                    "limit",
-                    describe("Nombre de comptes, 100 au maximum", zod::number()).default(20),
-                ),
+                .default(20),
+            ),
             XTools::list_x_list_members,
         )
         .tool(
             "remove_user_from_x_list",
             adds("Retirer d'une liste", true),
-            "Retire un utilisateur d'une liste X du compte.",
+            "Retire un compte d'une de vos listes.",
             zod::object()
-                .field(
-                    "username",
-                    describe("Utilisateur à retirer (sans @)", zod::string()),
-                )
+                .field("username", text("Compte à retirer (sans @, pas d'URL)"))
                 .field("list_identifier", list()),
             XTools::remove_user_from_x_list,
         )
         .tool(
             "update_x_list",
             adds("Modifier une liste", true),
-            "Change le nom, la description ou la confidentialité d'une de vos listes. Seuls les \
-             champs donnés changent.",
+            "Change le nom, la description ou la confidentialité d'une de vos listes. Donnez au \
+             moins un champ ; seuls les champs donnés changent.",
             zod::object()
-                .field(
-                    "list_id",
-                    describe("ID numérique de la liste", zod::string()),
-                )
-                .opt("name", describe("Nouveau nom", zod::string()))
+                .field("list_id", list_id())
+                .opt("name", text("Nouveau nom, 1 à 25 caractères"))
                 .opt(
                     "description",
-                    describe("Nouvelle description", zod::string()),
+                    text("Nouvelle description, 100 caractères au maximum ; vide pour l'effacer"),
                 )
                 .opt(
                     "private",
-                    describe("Liste privée ou publique", zod::boolean()),
+                    describe("true : privée ; false : publique", zod::boolean()),
                 ),
             XTools::update_x_list,
         )
         .tool(
             "bulk_add_users_to_x_list",
             adds("Ajouter plusieurs comptes à une liste", true),
-            "Ajoute plusieurs utilisateurs à une liste X, 20 au maximum par appel (au-delà, X \
-             bloque l'interface). Renvoie les comptes ajoutés (added) et ceux en échec (failed). \
-             Préférez l'ID numérique de la liste, donné par list_user_lists. L'appel peut durer \
+            "Ajoute plusieurs comptes à une de vos listes, 20 au maximum par appel, les doublons \
+             étant ignorés. Renvoie les comptes ajoutés (added) et en échec (failed) : success \
+             signifie qu'au moins un a été ajouté, vérifiez toujours failed. L'appel peut durer \
              plusieurs minutes.",
             zod::object()
                 .field(
                     "usernames",
                     describe(
-                        "Utilisateurs (sans @), 20 au maximum",
+                        "Noms d'utilisateur (sans @), 1 à 20",
                         zod::array(zod::string()),
                     ),
                 )
@@ -201,6 +184,7 @@ impl XTools {
         let result = async {
             let name = validate::text("name", &p.name)?;
             let description = p.description.as_deref().unwrap_or_default();
+            validate::list_fields(Some(name), Some(description))?;
             let create = async |x: &XScraper| x.create_list(name, description, p.private).await;
             let id = self.write(ct, create).await?;
             Ok(json!({ "success": true, "list_id": id, "name": name, "timestamp": now() }))
@@ -218,19 +202,38 @@ impl XTools {
     }
 
     async fn add_user_to_x_list(&self, p: AddParams, ct: &CancellationToken) -> CallToolResult {
+        self.membership("add_user_to_x_list", p, true, ct).await
+    }
+
+    async fn membership(
+        &self,
+        tool: &str,
+        p: AddParams,
+        member: bool,
+        ct: &CancellationToken,
+    ) -> CallToolResult {
         let result = async {
             let username = validate::username(&p.username)?;
             let list = validate::text("list_identifier", &p.list_identifier)?;
-            self.write(ct, async |x| x.add_user_to_list(username, list).await)
-                .await?;
-            Ok(json!({
-                "success": true,
-                "username": username,
-                "list_identifier": list,
-                "timestamp": now(),
-            }))
+            let change = async |x: &XScraper| {
+                if member {
+                    x.add_user_to_list(username, list).await?;
+                } else {
+                    x.remove_user_from_list(username, list).await?;
+                }
+                Ok(x.was_unchanged())
+            };
+            let unchanged = self.write(ct, change).await?;
+            let action = if member {
+                "add_to_list"
+            } else {
+                "remove_from_list"
+            };
+            let mut value = done(action, "username", username);
+            value["list_identifier"] = list.into();
+            Ok(already(value, unchanged))
         };
-        self.respond("add_user_to_x_list", result.await)
+        self.respond(tool, result.await)
     }
 
     async fn list_x_list_members(
@@ -253,24 +256,19 @@ impl XTools {
         p: AddParams,
         ct: &CancellationToken,
     ) -> CallToolResult {
-        let result = async {
-            let username = validate::username(&p.username)?;
-            let list = validate::text("list_identifier", &p.list_identifier)?;
-            self.write(ct, async |x| x.remove_user_from_list(username, list).await)
-                .await?;
-            Ok(json!({
-                "success": true,
-                "username": username,
-                "list_identifier": list,
-                "timestamp": now(),
-            }))
-        };
-        self.respond("remove_user_from_x_list", result.await)
+        self.membership("remove_user_from_x_list", p, false, ct)
+            .await
     }
 
     async fn update_x_list(&self, p: UpdateParams, ct: &CancellationToken) -> CallToolResult {
         let result = async {
             let id = validate::id("list_id", &p.list_id)?;
+            validate::changes(&[
+                p.name.is_some(),
+                p.description.is_some(),
+                p.private.is_some(),
+            ])?;
+            validate::list_fields(p.name.as_deref(), p.description.as_deref())?;
             let update = async |x: &XScraper| {
                 x.update_list(id, p.name.as_deref(), p.description.as_deref(), p.private)
                     .await
@@ -298,28 +296,25 @@ impl XTools {
             Err(error) => self.error("bulk_add_users_to_x_list", &error),
         }
     }
-
-    pub(super) async fn write<T>(
-        &self,
-        ct: &CancellationToken,
-        op: impl AsyncFn(&XScraper) -> Result<T>,
-    ) -> Result<T> {
-        self.on_x(Access::Write, WRITE_TIMEOUT, ct, op).await
-    }
-}
-
-pub fn done(action: &str, key: &str, target: &str) -> Value {
-    json!({ "success": true, "action": action, key: target, "timestamp": now() })
 }
 
 fn bulk_result(BatchResult { added, failed }: &BatchResult) -> CallToolResult {
     let any_added = !added.is_empty();
-    let value = json!({
+    let mut value = json!({
         "success": any_added,
         "added": added,
         "failed": failed,
         "timestamp": now(),
     });
+    if !any_added {
+        value["error"] = "aucun compte ajouté".into();
+    }
+    if !failed.is_empty() {
+        value["hint"] = "Un échec peut avoir abouti (délai dépassé) : vérifiez avec \
+                         list_x_list_members. Pour connaître la cause, réessayez un seul compte \
+                         avec add_user_to_x_list, sans insister si X limite les requêtes."
+            .into();
+    }
     if any_added {
         success(&value)
     } else {

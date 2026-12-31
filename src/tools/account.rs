@@ -1,9 +1,7 @@
 //! Tools about accounts: ours and others'.
 use super::{
-    Registrar, XTools, adds,
-    lists::done,
-    read_only,
-    run::{Access, now},
+    Registrar, XTools, adds, read_only,
+    run::{Access, already, done, now},
     scrape::SCRAPE_TIMEOUT,
     validate,
 };
@@ -51,11 +49,20 @@ enum Relation {
 }
 
 pub fn register(registrar: Registrar) -> Registrar {
-    let who = || describe("Compte (sans @) ; le vôtre si absent", zod::string());
+    let who = || {
+        describe(
+            "Nom d'utilisateur (sans @, pas d'URL) ; le compte connecté si absent",
+            zod::string(),
+        )
+    };
     let users = || {
         zod::object().opt("username", who()).opt(
             "limit",
-            describe("Nombre de comptes, 100 au maximum", zod::number()).default(20),
+            describe(
+                "Nombre maximum de comptes, ramené entre 1 et 100",
+                zod::number(),
+            )
+            .default(20),
         )
     };
     let one = || {
@@ -70,29 +77,34 @@ pub fn register(registrar: Registrar) -> Registrar {
             "get_x_account_info",
             read_only("Fiche d'un compte"),
             "Fiche d'un compte X (le vôtre par défaut) : nom, bio, localisation, site, abonnés, \
-             abonnements, nombre de posts et relation avec vous (suivi, sourdine, blocage).",
+             abonnements, nombre de posts et relation avec vous (followed_by_me, follows_me, \
+             muted, blocked). Un champ à null est inconnu, pas faux ni nul.",
             zod::object().opt("username", who()),
             XTools::get_x_account_info,
         )
         .tool(
             "list_x_following",
             read_only("Abonnements"),
-            "Comptes suivis par un compte X (le vôtre par défaut).",
+            "Comptes suivis par un compte X (le vôtre par défaut). La liste peut être partielle : \
+             l'absence d'un compte ne prouve pas qu'il n'est pas suivi (voir get_x_account_info).",
             users(),
             XTools::list_x_following,
         )
         .tool(
             "list_x_followers",
             read_only("Abonnés"),
-            "Abonnés d'un compte X (le vôtre par défaut).",
+            "Abonnés d'un compte X (le vôtre par défaut). La liste peut être partielle : \
+             l'absence d'un compte ne prouve pas qu'il n'est pas abonné.",
             users(),
             XTools::list_x_followers,
         )
         .tool(
             "update_x_profile",
             adds("Modifier mon profil", true),
-            "Modifie votre profil public. Seuls les champs donnés changent ; une chaîne vide \
-             efface la bio, la localisation ou le site.",
+            "Modifie votre profil public. Donnez au moins un champ ; seuls les champs donnés \
+             changent, et une chaîne vide efface la bio, la localisation ou le site. X a refusé \
+             cette modification à ce navigateur avec son ancienne interface, et elle n'est pas \
+             essayée avec la nouvelle : un échec est signalé, sans contournement.",
             zod::object()
                 .opt("name", text("Nom affiché, 50 caractères au maximum"))
                 .opt("bio", text("Bio, 160 caractères au maximum"))
@@ -103,14 +115,15 @@ pub fn register(registrar: Registrar) -> Registrar {
         .tool(
             "mute_x_user",
             adds("Mettre en sourdine", true),
-            "Met un compte en sourdine : ses posts disparaissent de vos fils, sans qu'il le sache.",
+            "Met un compte en sourdine : ses posts disparaissent de vos fils, sans qu'il en soit \
+             averti.",
             one(),
             XTools::mute_x_user,
         )
         .tool(
             "unmute_x_user",
             adds("Retirer la sourdine", true),
-            "Retire la sourdine d'un compte.",
+            "Retire la sourdine d'un compte mis en sourdine avec mute_x_user ou depuis X.",
             one(),
             XTools::unmute_x_user,
         )
@@ -125,7 +138,7 @@ pub fn register(registrar: Registrar) -> Registrar {
         .tool(
             "unblock_x_user",
             adds("Débloquer un compte", true),
-            "Débloque un compte.",
+            "Débloque un compte. Ne rétablit pas les abonnements rompus par le blocage.",
             one(),
             XTools::unblock_x_user,
         )
@@ -169,6 +182,12 @@ impl XTools {
 
     async fn update_x_profile(&self, p: ProfileParams, ct: &CancellationToken) -> CallToolResult {
         let result = async {
+            validate::profile_fields(
+                p.name.as_deref(),
+                p.bio.as_deref(),
+                p.location.as_deref(),
+                p.website.as_deref(),
+            )?;
             let update = ProfileUpdate {
                 name: p.name.as_deref(),
                 bio: p.bio.as_deref(),
@@ -211,9 +230,13 @@ impl XTools {
     ) -> CallToolResult {
         let result = async {
             let username = validate::username(&p.username)?;
-            self.write(ct, async |x| x.moderate(username, action).await)
-                .await?;
-            Ok(done(tool.trim_end_matches("_x_user"), "username", username))
+            let act = async |x: &XScraper| -> Result<bool> {
+                x.moderate(username, action).await?;
+                Ok(x.was_unchanged())
+            };
+            let unchanged = self.write(ct, act).await?;
+            let value = done(tool.trim_end_matches("_x_user"), "username", username);
+            Ok(already(value, unchanged))
         };
         self.respond(tool, result.await)
     }

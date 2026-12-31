@@ -52,12 +52,23 @@ vides. `src/browser/compat.js` ajoute ce qui manque.
 
 ## Diagnostiquer des lectures vides
 
-1. Lancer le serveur avec `LOG_LEVEL="info,x_mcp=debug,obscura=debug"`.
-2. Chercher `is not defined` : une API manque à Obscura.
-3. Chercher `réponse de X` : codes HTTP des réponses de X pendant une capture.
-4. Si la page s'affiche mais que les éléments restent introuvables, l'interface de X a changé.
+1. Appeler `x_scrape_status` et lire `diagnostic` : `missing_apis` nomme une API absente d'Obscura,
+   `recent_js_errors` les erreurs des pages, `stealth.build` doit valoir `full`.
+2. Les mêmes erreurs sont dans le journal au niveau `warn`, sans réglage particulier.
+3. Avec `LOG_LEVEL="info,x_mcp=debug"`, chercher `réponse de X` : codes HTTP reçus pendant une
+   capture.
+4. Une erreur « interface non reconnue » ou un élément introuvable alors que la page s'affiche : X a
+   changé son interface.
 
-Ces journaux viennent d'une session connectée : les relire avant de les partager.
+`obscura=debug` affiche la sortie brute d'Obscura, non masquée. Elle vient d'une session connectée :
+la relire avant de la partager.
+
+## Deux interfaces de X
+
+La nouvelle n'a plus de `data-testid` : les boutons sont retrouvés par leur nom accessible ou leur
+texte, et les fiches, listes et abonnés sont lus dans les données livrées avec la page
+(`src/scraper/web.rs`). Avec Obscura, `innerText` n'y coupe pas les lignes : les messages de X
+(page vide, compte introuvable…) sont aussi lus élément par élément (`src/scraper/js.rs`).
 
 ## Changer de version d'Obscura
 

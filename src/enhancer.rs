@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use chrono::{SecondsFormat, Utc};
 use regex::Regex;
 use std::{sync::LazyLock, time::Duration};
+use tokio::time::{Instant, timeout_at};
 use tracing::debug;
 
 const TRANSLATE_URL: &str = "https://translate.googleapis.com/translate_a/single";
@@ -150,10 +151,25 @@ impl Enhancer {
         }
     }
 
-    /// Returns the original text when translation is off, pointless or failing.
+    /// Like `enhance`, but after `until` the tweet comes back without translation or database
+    /// lookups: both are optional and must not fail a read.
+    pub async fn enhance_by(
+        &self,
+        tweet: TweetItem,
+        config: &VectorConfig,
+        db: Option<&Db>,
+        until: Instant,
+    ) -> EnhancedNewsItem {
+        match timeout_at(until, self.enhance(tweet.clone(), config, db)).await {
+            Ok(item) => item,
+            Err(_) => Self::new(false).enhance(tweet, config, None).await,
+        }
+    }
+
+    /// Returns the original text when translation is off, pointless, failing, or would cut it.
     async fn translate(&self, text: &str) -> String {
         match &self.translator {
-            Some(translator) if text.chars().count() >= 5 => {
+            Some(translator) if (5..=TRANSLATE_MAX_CHARS).contains(&text.chars().count()) => {
                 translator.to_french(text).await.unwrap_or_else(|error| {
                     debug!("translation skipped: {:#}", error);
                     text.to_owned()
@@ -174,11 +190,7 @@ impl Translator {
 
     async fn to_french(&self, text: &str) -> Result<String> {
         static LINE_BREAKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\n\r]+").unwrap());
-        let query: String = LINE_BREAKS
-            .replace_all(text, " ")
-            .chars()
-            .take(TRANSLATE_MAX_CHARS)
-            .collect();
+        let query = LINE_BREAKS.replace_all(text, " ");
         let request = self
             .http
             .get(&self.url)

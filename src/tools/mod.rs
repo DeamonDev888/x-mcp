@@ -173,10 +173,7 @@ fn adds(title: &str, idempotent: bool) -> ToolAnnotations {
 
 #[cfg(test)]
 fn test_state(vars: &[(&str, &str)]) -> Arc<XTools> {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("x-mcp-tools-{}-{id}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("x-mcp-tools-{:032x}", rand::random::<u128>()));
     std::fs::create_dir_all(&root).unwrap();
     let mut vars: std::collections::HashMap<_, _> = vars
         .iter()

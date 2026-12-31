@@ -149,11 +149,17 @@ impl Db {
         self.ensure_ready().await?;
         let client = self.client().await?;
         let mut inserted = 0;
+        let mut stored = 0;
+        let mut failure = None;
         for item in items {
             match insert(&client, item).await {
-                Ok(rows) => inserted += rows,
+                Ok(rows) => {
+                    inserted += rows;
+                    stored += 1;
+                }
                 Err(error) => {
                     warn!(url = %item.url, "tweet not saved: {error:#}");
+                    failure = Some(error);
                     if client.is_closed() {
                         warn!("database connection lost, remaining tweets not saved");
                         break;
@@ -161,7 +167,11 @@ impl Db {
                 }
             }
         }
-        Ok(inserted)
+        // Nothing went through: the caller must not take it for duplicates.
+        match failure {
+            Some(error) if stored == 0 => Err(error.context("aucun tweet enregistré")),
+            _ => Ok(inserted),
+        }
     }
 
     async fn client(&self) -> Result<Client> {

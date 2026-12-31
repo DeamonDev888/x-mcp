@@ -1,7 +1,6 @@
 //! Server status, as a tool and as the `x://status` resource.
 use super::{Registrar, XTools, adds, read_only, run::success};
 use crate::auth::AuthState;
-use anyhow::bail;
 use litemcp::{
     protocol::CallToolResult,
     zod::{self, describe},
@@ -32,15 +31,20 @@ pub fn register(registrar: Registrar) -> Registrar {
          appels en cours ; après une écriture interrompue, vérifiez sur X.",
         zod::object().field(
             "action",
-            describe("« start », « stop » ou « restart »", zod::string()),
+            describe(
+                "« start » démarre, « stop » arrête, « restart » arrête puis redémarre",
+                zod::enumeration(&["start", "stop", "restart"]),
+            ),
         ),
         XTools::x_browser_control,
     );
     registrar.tool(
         "x_scrape_status",
         read_only("État du serveur").open_world(false),
-        "Indique l'état du serveur : version, base de données, session X, navigateur Obscura \
-         installé, processus Obscura en cours (nombre, PID, mémoire, orphelins). Ne lance pas le navigateur et ne contacte pas X.",
+        "État du serveur : version, base de données, dernier état connu de la session X, \
+         navigateur Obscura et ses processus (nombre, PID, mémoire, orphelins), et diagnostic \
+         (version d'Obscura, stealth, API ajoutées ou manquantes, dernières erreurs \
+         JavaScript). Ne lance pas le navigateur et ne contacte pas X.",
         zod::object(),
         XTools::x_scrape_status,
     )
@@ -53,10 +57,8 @@ impl XTools {
 
     async fn x_browser_control(&self, p: ControlParams, _: &CancellationToken) -> CallToolResult {
         let result = async {
+            // The schema admits only these three values.
             let action = p.action.as_str();
-            if !["start", "stop", "restart"].contains(&action) {
-                bail!("action inconnue : {action:?} (start, stop ou restart)");
-            }
             if action != "start" {
                 self.browser.close().await;
             }
@@ -90,8 +92,10 @@ impl XTools {
             "obscura_found": self.obscura_found(),
             "obscura_install": (!self.obscura_found()).then_some(INSTALL_GUIDE),
             "browser": self.browser.status().await,
+            "diagnostic": self.browser.diagnostics().await,
             "tools_loaded": [
-                "ScraperTools", "ListManagementTools", "PostTools", "InteractionTools", "AuthTools",
+                "ScraperTools", "ListManagementTools", "AccountTools", "PostTools",
+                "InteractionTools", "AuthTools",
             ],
         })
     }

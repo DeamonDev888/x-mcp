@@ -159,7 +159,10 @@ async fn status(config: &Config, state: &XTools, verify: bool) -> Result<()> {
     };
     print_session(&auth);
     if !obscura_found {
-        bail!("le binaire Obscura est introuvable (voir README.md)");
+        bail!(
+            "le binaire Obscura est introuvable : il est téléchargé au premier besoin, sauf si \
+             OBSCURA_PATH désigne un fichier absent (voir README.md)"
+        );
     }
     let usable = [AuthState::Active, AuthState::Unverified].contains(&auth.state);
     ensure!(usable, "la session X n'est pas utilisable");

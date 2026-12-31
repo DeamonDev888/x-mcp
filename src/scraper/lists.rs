@@ -1,15 +1,40 @@
 //! X lists.
 use super::*;
 
-const CHECKBOX: &str = r#"[role="checkbox"]"#;
+// The fields of the list form, then those of the newer interface, which have no name.
+const NAME_FIELD: &str = r#"input[name="name"], [role="dialog"] input[maxlength="25"]"#;
+const DESCRIPTION_FIELD: &str =
+    r#"textarea[name="description"], [role="dialog"] textarea[maxlength="100"]"#;
+/// A line of the list picker: a checkbox, or in the newer interface an Add / Remove button.
+const CHOICE: &str = r#"[role="checkbox"], [role="dialog"] button[aria-pressed]"#;
+
+/// `(el)`: the text of the picker's line that `el` ticks.
+const ROW_TEXT: &str = r#"(el) => {
+  const row = el.hasAttribute('aria-pressed') ? el.parentElement : el;
+  return row.textContent || '';
+}"#;
+
+/// `(el, name)`: does the picker's line of `el` show exactly `name`? Its button does not count.
+const ROW_HAS_NAME: &str = r#"(el, name) => {
+  const button = el.hasAttribute('aria-pressed');
+  const norm = (s) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+  const text = (n) => n.nodeType === 3 ? n.nodeValue
+    : n.nodeName === 'IMG' ? n.getAttribute('alt') || ''
+    : Array.from(n.childNodes, text).join('');
+  const row = button ? el.parentElement : el;
+  return [row, ...row.querySelectorAll('*')]
+    .some((n) => !(button && el.contains(n)) && norm(text(n)) === norm(name));
+}"#;
 
 /// Walks an X API payload and collects the objects that are lists, once each.
 fn extract_lists(json: &Value, base: &str, out: &mut Vec<XList>) {
     match json {
         Value::Array(items) => items.iter().for_each(|v| extract_lists(v, base, out)),
         Value::Object(map) => match as_list(map, base) {
-            Some(list) if out.iter().any(|l| l.id == list.id) => {}
-            Some(list) => out.push(list),
+            Some(list) => match out.iter_mut().find(|l| l.id == list.id) {
+                Some(known) => known.member_count = known.member_count.or(list.member_count),
+                None => out.push(list),
+            },
             None => map.values().for_each(|v| extract_lists(v, base, out)),
         },
         _ => {}
@@ -18,7 +43,13 @@ fn extract_lists(json: &Value, base: &str, out: &mut Vec<XList>) {
 
 fn as_list(map: &serde_json::Map<String, Value>, base: &str) -> Option<XList> {
     let name = map.get("name")?.as_str().filter(|n| !n.is_empty())?;
-    let mode = map.get("mode")?.as_str()?;
+    // The newer interface calls it `accessibility`.
+    let mode = match map.get("mode") {
+        Some(mode) => mode,
+        None if map.get("__typename")? == "List" => map.get("accessibility")?,
+        None => return None,
+    };
+    let mode = mode.as_str()?;
     if !["public", "private"]
         .iter()
         .any(|m| mode.eq_ignore_ascii_case(m))
@@ -26,7 +57,7 @@ fn as_list(map: &serde_json::Map<String, Value>, base: &str) -> Option<XList> {
         return None;
     }
     // `id` may be an opaque GraphQL key; only the numeric form is usable in a URL.
-    let id = ["id_str", "id"]
+    let id = ["id_str", "rest_id", "id"]
         .iter()
         .filter_map(|k| map.get(*k))
         .find_map(|v| match v {
@@ -37,10 +68,42 @@ fn as_list(map: &serde_json::Map<String, Value>, base: &str) -> Option<XList> {
     Some(XList {
         url: format!("{base}/i/lists/{id}"),
         name: name.to_owned(),
-        member_count: map.get("member_count").and_then(Value::as_u64),
+        member_count: map.get("member_count").and_then(Value::as_u64).or_else(|| {
+            map.get("members_context")
+                .and_then(Value::as_str)
+                .and_then(leading_count)
+        }),
         mode: mode.to_owned(),
         id,
     })
+}
+
+/// The number starting "1,234 members". `None` for a rounded one such as "1.2K members".
+fn leading_count(text: &str) -> Option<u64> {
+    let end = text.find(char::is_alphabetic).unwrap_or(text.len());
+    let (number, rest) = text.split_at(end);
+    let word = rest.split_whitespace().next().unwrap_or("");
+    if ["k", "m"].iter().any(|s| word.eq_ignore_ascii_case(s)) {
+        return None;
+    }
+    let digits: String = number
+        .chars()
+        .filter(|c| *c != ',' && !c.is_whitespace())
+        .collect();
+    digits.parse().ok()
+}
+
+/// Id of the list X says it has created.
+fn created_list_id(responses: &[ResponseBody], base: &str) -> Option<String> {
+    let mut lists = Vec::new();
+    for response in responses {
+        if let Ok(body) = serde_json::from_str::<Value>(&response.body)
+            && let Some(data) = body.get("data")
+        {
+            extract_lists(data, base, &mut lists);
+        }
+    }
+    lists.pop().map(|l| l.id)
 }
 
 /// Id of the list whose page, or a page under it, is at `url`.
@@ -56,13 +119,26 @@ fn list_id_in(url: &str) -> Option<&str> {
 async fn is_ticked(checkbox: &Element) -> Result<bool> {
     checkbox
         .call(
-            "(el) => el.checked === true || el.getAttribute('aria-checked') === 'true'",
+            "(el) => el.checked === true || el.getAttribute('aria-checked') === 'true' \
+             || el.getAttribute('aria-pressed') === 'true'",
             Value::Null,
         )
         .await
 }
 
 const PICKER_ATTEMPTS: usize = 4;
+/// What the lists page shows once its data has arrived, or carries if it came with it.
+const LIST_CELL: &str = r#"[data-testid="listCell"], [data-testid="emptyState"]"#;
+
+fn check_fields(name: Option<&str>, description: Option<&str>) -> Result<()> {
+    if name.is_some_and(|n| n.is_empty() || n.chars().count() > 25) {
+        bail!("le nom d'une liste doit faire de 1 à 25 caractères");
+    }
+    if description.is_some_and(|d| d.chars().count() > 100) {
+        bail!("la description d'une liste est limitée à 100 caractères");
+    }
+    Ok(())
+}
 
 impl XScraper {
     /// Reads the lists from X's own API responses: the page's markup does not expose their ids.
@@ -70,31 +146,33 @@ impl XScraper {
         self.require_session().await?;
         // Les listes sont celles du compte connecté, jamais d'un autre : chaque compte a les siennes.
         let handle = self.signed_in_handle().await?;
+        let path = format!("/{handle}/lists");
+        let url = format!("{}{path}", self.base);
         let responses = self
             .page
-            .capture_responses(&["graphql", "Lists"], async {
-                self.goto(&format!("/{handle}/lists")).await?;
-                self.pause(5000, 6000).await;
+            .capture_responses(&[&url, "graphql", "Lists"], async {
+                self.goto(&path).await?;
+                let ready = format!("{LIST_CELL}, {}, {}", web::DATA, web::LIST_SHOWN);
+                self.settle(&ready, secs(8), 1000, 2000).await;
                 self.human_scroll().await?;
-                self.pause(4000, 5000).await;
+                // What the scroll asks for is then waited for by the capture.
+                self.pause(1500, 2500).await;
                 Ok(())
             })
             .await?;
-        self.check_session().await?;
-        if let Some(notice) = self
-            .state()
-            .await?
-            .notice
-            .filter(|n| n.kind != NoticeKind::Empty)
-        {
-            return Err(notice.error());
-        }
-        let payloads: Vec<Value> = responses
+        self.check_page().await?;
+        let mut payloads: Vec<Value> = responses
             .iter()
             .filter_map(|r| serde_json::from_str(&r.body).ok())
             .collect();
+        // The newer interface asks nothing: the page comes with its lists.
+        payloads.extend(web::payloads(&responses, &url, "ListsManagement"));
         if payloads.is_empty() {
-            bail!("aucune réponse de l'API de X captée sur la page des listes de @{handle}");
+            let ui = self.interface().await;
+            bail!(
+                "X n'a fourni aucune donnée sur la page des listes de @{handle} (interface {})",
+                ui.as_deref().unwrap_or("non reconnue")
+            );
         }
         let mut lists = Vec::new();
         payloads
@@ -119,28 +197,23 @@ impl XScraper {
         private: bool,
     ) -> Result<String> {
         let name = name.trim();
-        if name.is_empty() || name.chars().count() > 25 {
-            bail!("le nom d'une liste doit faire de 1 à 25 caractères");
-        }
-        if description.chars().count() > 100 {
-            bail!("la description d'une liste est limitée à 100 caractères");
-        }
+        check_fields(Some(name), Some(description))?;
         self.require_session().await?;
         self.open_list_form().await?;
 
-        let field = [Sel::css(r#"input[name="name"]"#)];
+        let field = [Sel::css(NAME_FIELD)];
         let field = self
             .expect_first("champ du nom de la liste", secs(45), &field)
             .await?;
         self.refuse_cookies().await?;
         field.fill(name).await?;
         // A page still starting up may reset what was just written.
-        self.pause(2000, 3000).await;
-        if field.call::<String>("el => el.value", Value::Null).await? != name {
+        self.pause(1000, 2000).await;
+        if value_of(&field).await? != name {
             field.fill(name).await?;
         }
         if !description.is_empty() {
-            let field = self.page.find(r#"textarea[name="description"]"#).await?;
+            let field = self.page.find(DESCRIPTION_FIELD).await?;
             field
                 .context("champ de description introuvable")?
                 .fill(description)
@@ -148,13 +221,11 @@ impl XScraper {
         }
         if private {
             let toggle = self
-                .page
-                .find(r#"input[type="checkbox"]"#)
+                .private_toggle()
                 .await?
                 .context("case « privée » introuvable")?;
             if !is_ticked(&toggle).await? {
-                toggle.click().await?;
-                self.pause(300, 600).await;
+                self.flip(&toggle, true).await?;
                 if !is_ticked(&toggle).await? {
                     bail!("impossible de rendre la liste privée, elle n'a pas été créée");
                 }
@@ -167,24 +238,80 @@ impl XScraper {
             .await?
             .context("bouton Suivant introuvable ou désactivé, liste non créée")?;
         let action = format!("création de la liste « {name} »");
-        self.submit(&next, &action).await?;
-        let id = self
-            .poll(secs(15), || async {
-                Ok(list_id_in(&self.page.url().await?).map(str::to_owned))
+        let mut shown = None;
+        let responses = self
+            .page
+            .capture_responses(&["/CreateList", "/ListCreate"], async {
+                self.submit(&next, &action).await?;
+                shown = self
+                    .poll(secs(15), || async {
+                        Ok(list_id_in(&self.page.url().await?).map(str::to_owned))
+                    })
+                    .await
+                    .unwrap_or(None);
+                Ok(())
             })
-            .await;
-        match id {
-            Ok(Some(id)) => Ok(id),
-            _ => Err(self.unconfirmed(&action).await),
+            .await?;
+        if let Some(id) = shown.or_else(|| created_list_id(&responses, &self.base)) {
+            return Ok(id);
         }
+        if let Some(why) = api_refusal(&responses) {
+            bail!("{action} refusée par X : {why}");
+        }
+        Err(self.unconfirmed(&action).await)
+    }
+
+    /// Clicks the "private" box. The newer interface forwards that click to a hidden input as a
+    /// synthetic event, which Obscura does not act upon: the input is then clicked itself.
+    async fn flip(&self, toggle: &Element, ticked: bool) -> Result<()> {
+        toggle.click().await?;
+        self.pause(300, 600).await;
+        if is_ticked(toggle).await? != ticked {
+            toggle
+                .call::<()>(
+                    "(el) => el.parentElement.querySelector('input[type=checkbox]')?.click()",
+                    Value::Null,
+                )
+                .await?;
+            self.pause(300, 600).await;
+        }
+        Ok(())
+    }
+
+    /// The "private" box of the list form. The newer interface draws its own, and hides the
+    /// real input from use.
+    async fn private_toggle(&self) -> Result<Option<Element>> {
+        for css in [
+            r#"input[type="checkbox"]"#,
+            r#"[role="dialog"] [role="checkbox"]"#,
+        ] {
+            for toggle in self.page.find_all(css).await? {
+                if toggle.attr("aria-hidden").await?.as_deref() != Some("true") {
+                    return Ok(Some(toggle));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// Opened directly: X reads `/i/lists` as the lists of a user named "i", which stays empty.
     /// When X sends that address back home, the form is reached from the account's lists page.
     async fn open_list_form(&self) -> Result<()> {
         self.goto("/i/lists/create").await?;
-        self.pause(2000, 3000).await;
-        self.dismiss_overlays().await?;
+        let arrived = || async {
+            let home = self
+                .page
+                .url()
+                .await?
+                .trim_end_matches('/')
+                .ends_with("/home");
+            Ok((home || self.page.find(NAME_FIELD).await?.is_some()).then_some(()))
+        };
+        // The form, or X sending us home: what follows handles either, and neither.
+        let _ = self.poll(secs(8), arrived).await;
+        self.pause(500, 1000).await;
+        // Not `dismiss_overlays`: its Escape would close the form this address opens.
+        self.refuse_cookies().await?;
         self.check_session().await?;
         if self
             .page
@@ -195,12 +322,12 @@ impl XScraper {
         {
             let handle = self.signed_in_handle().await?;
             self.goto(&format!("/{handle}/lists")).await?;
-            self.pause(2000, 3000).await;
-            self.dismiss_overlays().await?;
             let link = [Sel::css(r#"a[href="/i/lists/create"]"#)];
-            self.expect_first("bouton de nouvelle liste", secs(20), &link)
-                .await?
-                .click()
+            let what = "bouton de nouvelle liste";
+            self.expect_first(what, secs(20), &link).await?;
+            self.pause(800, 1500).await;
+            self.dismiss_overlays().await?;
+            self.click_found(what, secs(5), || self.page.find_first(&link))
                 .await?;
         }
         Ok(())
@@ -227,7 +354,6 @@ impl XScraper {
         self.require_session().await?;
         let delete = ["Delete List", "Supprimer la liste"].map(|text| Sel::text(BUTTON, text));
         self.goto(&format!("/i/lists/{id}/info")).await?;
-        self.pause(2000, 3000).await;
         let button = match self.poll(secs(8), || self.page.find_first(&delete)).await? {
             Some(button) => button,
             None => {
@@ -249,26 +375,37 @@ impl XScraper {
         };
         self.require_list_page(id).await?;
         self.refuse_cookies().await?;
+        self.pause(800, 1500).await;
         button.click().await?;
-        self.pause(1000, 2000).await;
-        let confirm = [Sel::css(r#"[data-testid="confirmationSheetConfirm"]"#)];
+        self.pause(500, 1000).await;
         let confirm = self
-            .expect_first("confirmation de suppression", secs(5), &confirm)
+            .expect("confirmation de suppression", secs(5), || {
+                self.confirm_button(&["Delete", "Supprimer"])
+            })
             .await?;
         self.require_list_page(id).await?;
         let action = format!("suppression de la liste {id}");
-        self.submit(&confirm, &action).await?;
-        // X leaves the page of a list it has deleted, but losing the session also leaves it.
-        let left = self
-            .poll(secs(10), || async {
-                let state = self.state().await?;
-                Ok((state.signed_in && list_id_in(&state.url) != Some(id)).then_some(()))
+        let mut left = false;
+        let responses = self
+            .page
+            .capture_responses(&["/DeleteList", "/ListDelete"], async {
+                self.submit(&confirm, &action).await?;
+                // X leaves the page of a deleted list, but losing the session also leaves it.
+                let gone = || async {
+                    let state = self.state().await?;
+                    Ok((state.signed_in && list_id_in(&state.url) != Some(id)).then_some(()))
+                };
+                left = matches!(self.poll(secs(10), gone).await, Ok(Some(())));
+                Ok(())
             })
-            .await;
-        match left {
-            Ok(Some(())) => Ok(()),
-            _ => Err(self.unconfirmed(&action).await),
+            .await?;
+        if let Some(why) = api_refusal(&responses) {
+            bail!("{action} refusée par X : {why}");
         }
+        if left || api_accepted(&responses) {
+            return Ok(());
+        }
+        Err(self.unconfirmed(&action).await)
     }
 
     async fn require_list_page(&self, id: &str) -> Result<()> {
@@ -308,76 +445,90 @@ impl XScraper {
         if name.is_none() && description.is_none() && private.is_none() {
             bail!("aucun champ de la liste à modifier");
         }
-        if name.is_some_and(|n| n.is_empty() || n.chars().count() > 25) {
-            bail!("le nom d'une liste doit faire de 1 à 25 caractères");
-        }
-        if description.is_some_and(|d| d.chars().count() > 100) {
-            bail!("la description d'une liste est limitée à 100 caractères");
-        }
+        check_fields(name, description)?;
         self.require_session().await?;
-        self.goto(&format!("/i/lists/{id}")).await?;
-        let edit = [Sel::css(format!(r#"a[href="/i/lists/{id}/info"]"#))];
-        self.expect_first("bouton Modifier la liste (la vôtre ?)", secs(30), &edit)
-            .await?
-            .click()
+        self.open_edit_form(id).await?;
+        // Let the current values arrive before changing any: saving earlier would blank them.
+        let field = self.page.find(NAME_FIELD).await?;
+        let field = field.context("formulaire de la liste introuvable, rien n'a été modifié")?;
+        let filled = || async { Ok((!value_of(&field).await?.is_empty()).then_some(())) };
+        self.expect("valeurs actuelles de la liste", secs(20), filled)
             .await?;
-        let field = [Sel::css(r#"input[name="name"]"#)];
-        let field = self
-            .expect_first("formulaire de la liste", secs(30), &field)
-            .await?;
-        // Let the current values arrive before changing any.
-        self.pause(2000, 3000).await;
-        for (css, value) in [
-            (r#"input[name="name"]"#, name),
-            (r#"textarea[name="description"]"#, description),
-        ] {
+        self.pause(1000, 2000).await;
+        let mut changed = false;
+        for (css, value) in [(NAME_FIELD, name), (DESCRIPTION_FIELD, description)] {
             let Some(value) = value else { continue };
             let target = self.page.find(css).await?;
             let target = target.context("champ de la liste introuvable, rien n'a été modifié")?;
+            if value_of(&target).await? == value {
+                continue;
+            }
+            changed = true;
             target.fill(value).await?;
             self.pause(300, 600).await;
-            if target.call::<String>("el => el.value", Value::Null).await? != value {
+            if value_of(&target).await? != value {
                 bail!("le champ n'a pas pris la valeur, rien n'a été modifié");
             }
         }
-        drop(field);
         if let Some(private) = private {
             let toggle = self
-                .page
-                .find(r#"input[type="checkbox"]"#)
+                .private_toggle()
                 .await?
                 .context("case « privée » introuvable, rien n'a été modifié")?;
             if is_ticked(&toggle).await? != private {
-                toggle.click().await?;
-                self.pause(300, 600).await;
+                changed = true;
+                self.flip(&toggle, private).await?;
                 if is_ticked(&toggle).await? != private {
                     bail!("impossible de changer la confidentialité, rien n'a été modifié");
                 }
             }
         }
+        // X keeps its Save button disabled when there is nothing to save.
+        if !changed {
+            return self.unchanged();
+        }
+        let labels = ["Done", "Terminé", "OK", "Save", "Enregistrer"];
         let done = self
-            .labelled_button(&self.body().await?, &["Done", "Terminé", "OK"])
+            .labelled_button(&self.body().await?, &labels)
             .await?
             .context("bouton de validation introuvable, rien n'a été modifié")?;
         let action = format!("modification de la liste {id}");
         let responses = self
             .page
-            .capture_responses(&["/UpdateList"], self.submit(&done, &action))
+            .capture_responses(&["/UpdateList", "/ListUpdate"], self.submit(&done, &action))
             .await?;
         if let Some(why) = api_refusal(&responses) {
             bail!("{action} refusée par X : {why}");
         }
-        if !responses.is_empty() {
+        if api_accepted(&responses) {
             return Ok(());
         }
+        // Without an answer from the API, the form closing is the confirmation.
         let closed = || async {
-            let open = self.page.find(r#"input[name="name"]"#).await?.is_some();
-            Ok((!open).then_some(()))
+            let open = self.page.find(NAME_FIELD).await?.is_some();
+            Ok((!open && !self.state().await?.signed_out).then_some(()))
         };
-        match self.poll(secs(15), closed).await {
-            Ok(Some(())) => Ok(()),
-            _ => Err(self.unconfirmed(&action).await),
+        if responses.is_empty() && matches!(self.poll(secs(15), closed).await, Ok(Some(()))) {
+            return Ok(());
         }
+        Err(self.unconfirmed(&action).await)
+    }
+
+    /// From the list's page as the older interface has it, else by the form's own address.
+    async fn open_edit_form(&self, id: &str) -> Result<()> {
+        self.goto(&format!("/i/lists/{id}")).await?;
+        let edit = [Sel::css(format!(r#"a[href="/i/lists/{id}/info"]"#))];
+        match self.poll(secs(10), || self.page.find_first(&edit)).await? {
+            Some(link) => link.click().await?,
+            None => {
+                self.check_session().await?;
+                self.goto(&format!("/i/lists/{id}/info")).await?;
+            }
+        }
+        let field = [Sel::css(NAME_FIELD)];
+        self.expect_first("formulaire de la liste (la vôtre ?)", secs(30), &field)
+            .await?;
+        Ok(())
     }
 
     /// Adds users one by one. One failure does not stop the batch; X limiting requests or
@@ -390,11 +541,15 @@ impl XScraper {
             if i > 0 {
                 self.pause(2000, 4000).await;
             }
-            let added = async {
+            // A deadline of its own: one slow profile must not lose what the batch already did.
+            let added = tokio::time::timeout(secs(80), async {
                 self.set_membership(valid_username(username)?, &name, true)
                     .await
-            };
-            let Err(error) = added.await else {
+            });
+            let added = added
+                .await
+                .unwrap_or_else(|_| Err(anyhow!("délai dépassé, état inconnu : vérifiez sur X")));
+            let Err(error) = added else {
                 result.added.push(username.clone());
                 continue;
             };
@@ -435,38 +590,48 @@ impl XScraper {
     /// Opens, from a profile, the dialog that ticks the lists the account belongs to.
     async fn open_list_picker(&self, user: &str) -> Result<()> {
         self.goto(&format!("/{user}")).await?;
-        let more = [Sel::css(r#"[data-testid="userActions"]"#)];
         let what = format!("menu du profil @{user}");
-        let loaded = self.expect_first(&what, secs(10), &more).await;
+        let more = || self.profile_menu();
+        let loaded = self.expect(&what, secs(10), more).await;
         if let Err(e) = loaded {
             if e.is::<AuthError>() || self.state().await.is_ok_and(|s| s.notice.is_some()) {
                 return Err(e);
             }
             self.page.reload().await?;
-            self.expect_first(&what, secs(10), &more).await?;
+            self.expect(&what, secs(10), more).await?;
         }
-        self.pause(2000, 4000).await;
+        self.pause(800, 1500).await;
         self.human_scroll().await?;
         self.dismiss_overlays().await?;
-        self.expect_first(&what, secs(5), &more)
-            .await?
-            .click()
-            .await?;
-
-        let item = r#"[role="menuitem"]"#;
-        let entry = [
-            Sel::css(r#"[data-testid="addRemoveFromLists"]"#),
-            Sel::text(item, "Add/remove from Lists"),
-            Sel::text(item, "Ajouter/retirer des listes"),
-            Sel::text(item, "Lists"),
-            Sel::text(item, "Listes"),
-            Sel::css(r#"a[href*="add_member"]"#),
-        ];
-        self.click_redrawn("option Ajouter/retirer des listes", &entry)
-            .await?;
-        self.expect_first("choix des listes", secs(10), &[Sel::css(CHECKBOX)])
+        self.click_found(&what, secs(5), more).await?;
+        self.click_found("option Ajouter/retirer des listes", secs(5), || {
+            self.list_picker_entry(user)
+        })
+        .await?;
+        self.expect_first("choix des listes", secs(10), &[Sel::css(CHOICE)])
             .await?;
         Ok(())
+    }
+
+    async fn list_picker_entry(&self, user: &str) -> Result<Option<Element>> {
+        let older = r#"[data-testid="addRemoveFromLists"]"#;
+        if let Some(entry) = self.page.find(older).await? {
+            return Ok(Some(entry));
+        }
+        // Whole names only: the menu also has "View Lists".
+        let names = [
+            "Add/remove from Lists".to_owned(),
+            format!("Add/remove @{user} from Lists"),
+            "Ajouter/retirer des listes".to_owned(),
+            "Ajouter/supprimer des listes".to_owned(),
+            format!("Ajouter/retirer @{user} des listes"),
+            "Lists".to_owned(),
+            "Listes".to_owned(),
+        ];
+        if let Some(entry) = self.exact(MENU_ITEM, &names).await? {
+            return Ok(Some(entry));
+        }
+        self.page.find(r#"a[href*="add_member"]"#).await
     }
 
     async fn set_membership(&self, user: &str, list: &str, member: bool) -> Result<()> {
@@ -487,7 +652,7 @@ impl XScraper {
             bail!("liste « {list} » absente du choix proposé par X");
         };
         if is_ticked(&checkbox).await? == member {
-            return Ok(());
+            return self.unchanged();
         }
         // Without a Save button, ticking the box is what submits the change.
         let action = if member {
@@ -495,10 +660,17 @@ impl XScraper {
         } else {
             format!("retrait de @{user} de « {list} »")
         };
+        // The older interface's operations, then the newer one's.
+        let marks = [
+            "/ListAddMember",
+            "/ListRemoveMember",
+            "/ListMemberAdd",
+            "/ListMemberRemove",
+        ];
         let mut shown = false;
         let responses = self
             .page
-            .capture_responses(&["/ListAddMember", "/ListRemoveMember"], async {
+            .capture_responses(&marks, async {
                 self.submit(&checkbox, &action).await?;
                 shown = self
                     .finish_membership(&checkbox, member)
@@ -511,26 +683,10 @@ impl XScraper {
             bail!("{action} refusé par X : {why}");
         }
         // X's answer to the change is the proof; the dialog alone when none was seen.
-        if !responses.is_empty() || shown {
+        if api_accepted(&responses) || (responses.is_empty() && shown) {
             return Ok(());
         }
         Err(self.unconfirmed(&action).await)
-    }
-
-    /// Clicks an element X may redraw at any moment: a click on a removed element does nothing,
-    /// so it is found again. Not for a click that submits something.
-    pub(super) async fn click_redrawn(&self, what: &str, selectors: &[Sel]) -> Result<()> {
-        let mut attempts = 0;
-        loop {
-            let element = self.expect_first(what, secs(5), selectors).await?;
-            match element.click().await {
-                Err(e) if attempts < 4 && format!("{e:#}").contains("stale element") => {
-                    attempts += 1;
-                    self.pause(300, 600).await;
-                }
-                done => return done,
-            }
-        }
     }
 
     /// Saves the choice if X asks for it; true once the page confirms the change.
@@ -540,8 +696,11 @@ impl XScraper {
             return Ok(false);
         }
         self.pause(500, 1000).await;
+        // The newer interface's buttons apply at once.
+        let immediate = checkbox.attr("aria-pressed").await?.is_some();
         let save = match self.page.find(r#"[data-testid="fileListSave"]"#).await? {
             Some(button) => Some(button),
+            None if immediate => None,
             None => {
                 self.labelled_button(&self.body().await?, &["Save", "Enregistrer"])
                     .await?
@@ -549,7 +708,7 @@ impl XScraper {
         };
         if let Some(save) = save {
             save.click().await?;
-            let closed = || async { Ok(self.page.find(CHECKBOX).await?.is_none().then_some(())) };
+            let closed = || async { Ok(self.page.find(CHOICE).await?.is_none().then_some(())) };
             if self.poll(secs(8), closed).await?.is_none() {
                 return Ok(false);
             }
@@ -569,10 +728,10 @@ impl XScraper {
     async fn list_checkbox(&self, name: &str) -> Result<Option<Element>> {
         let mut previous = None;
         for _ in 0..20 {
-            let mut boxes = self.page.find_all(CHECKBOX).await?;
+            let mut boxes = self.page.find_all(CHOICE).await?;
             let mut found = Vec::new();
             for (i, checkbox) in boxes.iter().enumerate() {
-                if checkbox.call(js::HAS_EXACT_TEXT, json!(name)).await? {
+                if checkbox.call(ROW_HAS_NAME, json!(name)).await? {
                     found.push(i);
                 }
             }
@@ -582,7 +741,7 @@ impl XScraper {
                 _ => bail!("plusieurs listes s'appellent « {name} »"),
             }
             let Some(last) = boxes.last() else { break };
-            let text = last.text().await?;
+            let text: String = last.call(ROW_TEXT, Value::Null).await?;
             if previous.as_ref() == Some(&text) {
                 break;
             }
@@ -616,6 +775,32 @@ mod tests {
         assert_eq!(ids, ["11", "22"]);
         assert_eq!(lists[0].member_count, Some(3));
         assert_eq!(lists[1].url, "https://x.com/i/lists/22");
+    }
+
+    #[test]
+    fn lists_of_the_newer_interface() {
+        let payload = json!({"data": {
+            "lists": [{"__typename": "List", "accessibility": "Private", "id": "TGlzdDoyMTM4",
+                       "rest_id": "2138446894301098033", "members_context": "1 member", "name": "x-mcp"}],
+            "user": {"__typename": "User", "rest_id": "5", "name": "n", "accessibility": "Public"},
+        }});
+        let mut lists = Vec::new();
+        extract_lists(&payload, "https://x.com", &mut lists);
+        assert_eq!(lists.len(), 1);
+        assert_eq!(lists[0].id, "2138446894301098033");
+        assert_eq!(lists[0].mode, "Private");
+        assert_eq!(lists[0].member_count, Some(1));
+        assert_eq!(leading_count("1,234 members"), Some(1234));
+        assert_eq!(leading_count("1.2K members"), None);
+        assert_eq!(leading_count("12 k membres"), None);
+
+        let answer = ResponseBody {
+            url: String::new(),
+            body: json!({"data": {"list_create_v2": {"list": {"__typename": "List",
+                "rest_id": "9", "name": "n", "accessibility": "Public"}}}})
+            .to_string(),
+        };
+        assert_eq!(created_list_id(&[answer], "b").as_deref(), Some("9"));
     }
 
     #[test]

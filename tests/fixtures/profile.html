@@ -4,7 +4,7 @@
 <button data-testid="1-follow" aria-label="Follow @{{user}}" id="follow">Follow</button>
 <script>
 const user = '{{user}}';
-fetch('/i/api/graphql/q/UserByScreenName');
+fetch('/i/api/graphql/' + user + '/UserByScreenName');
 // As on X: a blocked profile is unblocked with a button of its own, not from the menu.
 if ('{{block}}' === 'unblock') {
   document.body.insertAdjacentHTML('beforeend', '<button data-testid="1-unblock" id="unblocker">Blocked</button>');

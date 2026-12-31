@@ -1,0 +1,16 @@
+<div data-app-version="1"></div>
+<main><textarea aria-label="What's happening?"></textarea></main>
+<script>
+document.body.insertAdjacentHTML('beforeend', `<div role="dialog">
+  <textarea aria-label="What's happening?" id="area" rows="1"></textarea>
+  <input type="file" id="file" multiple><div id="previews"></div>
+  <button id="post"><span>Post</span></button></div>`);
+file.onchange = () => {
+  hit('media');
+  previews.innerHTML = '<img src="blob:http://preview" alt="Preview of t.png">';
+};
+post.onclick = async () => {
+  await hit('post-' + encodeURIComponent(area.value).replace(/%20/g, '_'));
+  await fetch('/i/api/graphql/q/CreateTweet');
+};
+</script>

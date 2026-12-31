@@ -11,6 +11,7 @@ mod lists;
 mod posts;
 pub(crate) use posts::split_content;
 mod read;
+mod web;
 pub use account::{Moderation, ProfileUpdate};
 
 use crate::auth::{AuthError, AuthState};
@@ -22,10 +23,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
 const BUTTON: &str = r#"button, [role="button"]"#;
+const MENU_ITEM: &str = r#"[role="menuitem"]"#;
+/// Any button of a tweet's action bar, in either interface.
+const ACTIONS: &str = r#"[data-testid="reply"], [data-testid="like"], [data-testid="unlike"], [data-engagement-action] button"#;
 const POLL: Duration = Duration::from_millis(250);
 
 pub struct XScraper {
@@ -35,6 +40,8 @@ pub struct XScraper {
     /// Multiplier for the settling pauses and the typing delay.
     pace: f64,
     toast_timeout: Duration,
+    /// Set when an action found X already as asked.
+    unchanged: AtomicBool,
 }
 
 /// Result of reading a timeline.
@@ -126,7 +133,8 @@ impl Notice {
             NoticeKind::Suspended => "compte suspendu",
             NoticeKind::Protected => "compte protégé",
             NoticeKind::Empty => "la page est vide",
-            _ => "X n'a pas pu charger la page",
+            _ if is_load_error(&self.text) => "X n'a pas pu charger la page",
+            _ => "X signale une erreur",
         };
         anyhow!("{what} (« {} »)", self.text)
     }
@@ -139,6 +147,15 @@ impl Notice {
             2
         }
     }
+}
+
+/// Whether X's error message is about a page or a part of it that did not load, as opposed to
+/// an action it did not carry out ("Something went wrong. Try reposting again in a minute.").
+fn is_load_error(text: &str) -> bool {
+    let text = text.to_lowercase();
+    ["reload", "recharg", "actualis", "another shot"]
+        .iter()
+        .any(|s| text.contains(s))
 }
 
 fn is_rate_limit(text: &str) -> bool {
@@ -189,6 +206,7 @@ impl XScraper {
             base: "https://x.com".into(),
             pace: 1.0,
             toast_timeout: secs(30),
+            unchanged: AtomicBool::new(false),
         }
     }
 
@@ -201,6 +219,18 @@ impl XScraper {
             toast_timeout,
             ..self
         }
+    }
+
+    /// Whether an action of this scraper had nothing to do: X already was as asked (tweet not
+    /// reposted, account already followed…), and nothing was submitted.
+    pub fn was_unchanged(&self) -> bool {
+        self.unchanged.load(Ordering::Relaxed)
+    }
+
+    /// Success of an action that had nothing to do.
+    fn unchanged(&self) -> Result<()> {
+        self.unchanged.store(true, Ordering::Relaxed);
+        Ok(())
     }
 
     pub async fn close(self) {
@@ -294,6 +324,20 @@ impl XScraper {
         tokio::time::sleep(Duration::from_millis(ms as u64)).await;
     }
 
+    /// Waits until the page holds `css` or a message of X, `cap` at most, then pauses briefly.
+    /// Never fails: what follows decides what a page without either means.
+    async fn settle(&self, css: &str, cap: Duration, min_ms: u64, max_ms: u64) {
+        let ready = || async {
+            if self.page.find(css).await?.is_some() {
+                return Ok(Some(()));
+            }
+            Ok(self.state().await?.notice.map(drop))
+        };
+        // A page that cannot be probed is reported by what follows.
+        let _ = self.poll(cap.mul_f64(self.pace), ready).await;
+        self.pause(min_ms, max_ms).await;
+    }
+
     async fn human_scroll(&self) -> Result<()> {
         self.page.scroll_by(500).await?;
         self.pause(500, 1500).await;
@@ -347,10 +391,8 @@ impl XScraper {
             if expired {
                 result?;
                 self.check_session().await?;
-                bail!(
-                    "{what} : introuvable sur la page après {} s",
-                    timeout.as_secs()
-                );
+                let what = format!("{what} (après {} s)", timeout.as_secs());
+                return Err(self.not_found(&what).await);
             }
             tokio::time::sleep(POLL).await;
         }
@@ -393,34 +435,38 @@ impl XScraper {
     /// Error for a submission the page did not confirm, with what X shows. Never an `AuthError`.
     async fn unconfirmed(&self, action: &str) -> anyhow::Error {
         let toast = self.toast().await.ok().flatten().map(|t| t.text);
-        let notice = async {
-            self.state()
-                .await
-                .ok()?
-                .notice
-                .map(|n| n.error().to_string())
+        let notice = match toast {
+            Some(_) => None,
+            None => self.state().await.ok().and_then(|s| s.notice),
         };
-        let shown = match toast {
-            Some(text) => Some(text),
-            None => notice.await,
-        };
-        let message = match &shown {
-            Some(text) => {
-                format!(
-                    "{action} : non confirmé, état inconnu, vérifiez sur X avant de réessayer ; la page indique « {text} »"
-                )
-            }
-            None => {
-                format!("{action} : non confirmé, état inconnu, vérifiez sur X avant de réessayer")
-            }
-        };
-        let limited = shown.is_some_and(|t| {
-            is_rate_limit(&t) || t == AuthError::new(AuthState::RateLimited).message
+        let notice = notice.filter(|n| n.kind != NoticeKind::Empty);
+        let mut limited = notice.as_ref().is_some_and(|n| n.kind == NoticeKind::Rate);
+        // X's words as they are: what they are about is the action, not the loading of the page.
+        let shown = toast.or_else(|| {
+            notice.map(|n| match n.kind.auth_state() {
+                Some(_) => n.error().to_string(),
+                None => n.text,
+            })
         });
+        let mut message =
+            format!("{action} : non confirmé, état inconnu, vérifiez sur X avant de réessayer");
+        if let Some(text) = shown {
+            limited = limited || is_rate_limit(&text);
+            message.push_str(&format!(" ; la page indique « {text} »"));
+        }
         if limited {
             RateLimited(message).into()
         } else {
             anyhow!(message)
+        }
+    }
+
+    /// Fails on a page that shows the session gone, or a message instead of its content.
+    async fn check_page(&self) -> Result<()> {
+        self.check_session().await?;
+        match self.state().await?.notice {
+            Some(notice) if notice.kind != NoticeKind::Empty => Err(notice.error()),
+            _ => Ok(()),
         }
     }
 
@@ -492,7 +538,11 @@ impl XScraper {
     async fn open_tweet(&self, tweet_id: &str) -> Result<Element> {
         self.goto(&format!("/i/web/status/{tweet_id}")).await?;
         self.tweet_article(tweet_id).await?;
-        self.pause(2000, 4000).await;
+        // The buttons may be drawn after the text; a missing one is reported by the action.
+        let _ = self
+            .poll(secs(5), || self.tweet_shows(tweet_id, ACTIONS))
+            .await;
+        self.pause(800, 1500).await;
         self.human_scroll().await?;
         self.dismiss_overlays().await?;
         self.tweet_article(tweet_id).await
@@ -524,6 +574,22 @@ fn api_refusal(responses: &[ResponseBody]) -> Option<String> {
             let message = body.pointer("/errors/0/message")?.as_str()?;
             Some(message.to_owned())
         })
+}
+
+/// Whether X's API carried out a change: an answer with data. Call `api_refusal` first.
+fn api_accepted(responses: &[ResponseBody]) -> bool {
+    responses
+        .iter()
+        .filter_map(|r| serde_json::from_str::<Value>(&r.body).ok())
+        .any(|body| body.get("data").is_some_and(|data| !data.is_null()))
+}
+
+fn menu_items(names: &[&str]) -> Vec<Sel> {
+    names.iter().map(|n| Sel::text(MENU_ITEM, *n)).collect()
+}
+
+async fn value_of(field: &Element) -> Result<String> {
+    field.call("el => el.value", Value::Null).await
 }
 
 async fn first_in(scope: &Element, css: &str) -> Result<Option<Element>> {
@@ -563,6 +629,21 @@ mod tests {
         for bad in ["", "12a", "1/2", "-1", "١٢", "123456789012345678901"] {
             assert!(valid_id(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn x_error_messages() {
+        let message = |text: &str| {
+            Notice {
+                kind: NoticeKind::Error,
+                text: text.into(),
+            }
+            .error()
+            .to_string()
+        };
+        assert!(message("Something went wrong. Try reloading.").contains("charger la page"));
+        let refused = message("Something went wrong. Try reposting again in a minute.");
+        assert!(!refused.contains("charger") && refused.contains("Try reposting"));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! CDP over WebSocket: request/response matching and event broadcast.
 //! Used for Obscura's pages, and by `auth` for the sign-in window.
+use super::lock;
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -7,12 +8,15 @@ use std::{
     collections::HashMap,
     fmt,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::{
+    sync::{mpsc, oneshot},
+    time::sleep,
+};
 use tokio_tungstenite::{
     connect_async_with_config,
     tungstenite::{
@@ -23,6 +27,10 @@ use tokio_util::sync::CancellationToken;
 
 /// A little above the server's own OBSCURA_CDP_COMMAND_TIMEOUT_MS.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(95);
+/// The handshake is local and immediate, unless the browser is frozen.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long the other side has to answer a close.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Response bodies up to 16 MiB arrive JSON-escaped or in base64.
 const MAX_MESSAGE: usize = 256 << 20;
 
@@ -74,10 +82,6 @@ struct Inner {
 #[derive(Clone)]
 pub struct Cdp(Arc<Inner>);
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 impl Cdp {
     /// `token` is sent as a bearer token.
     pub async fn connect(url: &str, token: Option<&str>) -> Result<Self> {
@@ -90,8 +94,10 @@ impl Cdp {
         let config = WebSocketConfig::default()
             .max_message_size(Some(MAX_MESSAGE))
             .max_frame_size(Some(MAX_MESSAGE));
-        let (socket, _) = connect_async_with_config(request, Some(config), true)
+        let handshake = connect_async_with_config(request, Some(config), true);
+        let (socket, _) = tokio::time::timeout(CONNECT_TIMEOUT, handshake)
             .await
+            .context("the browser does not answer")?
             .context("cannot connect to the browser")?;
         let (mut sink, mut stream) = socket.split();
         let (out, mut outgoing) = mpsc::unbounded_channel();
@@ -103,27 +109,41 @@ impl Cdp {
             closed: CancellationToken::new(),
         }));
 
-        let closed = cdp.0.closed.clone();
+        // Both tasks end with `shut_down`, and each stops the other.
+        let writer = cdp.clone();
         tokio::spawn(async move {
-            loop {
-                let message = tokio::select! {
-                    _ = closed.cancelled() => break,
-                    message = outgoing.recv() => message,
-                };
-                let Some(message) = message else { break };
-                let last = matches!(message, Message::Close(_));
-                if sink.send(message).await.is_err() || last {
-                    break;
+            let closed = &writer.0.closed;
+            let send = async {
+                while let Some(message) = outgoing.recv().await {
+                    let last = matches!(message, Message::Close(_));
+                    if sink.send(message).await.is_err() {
+                        break;
+                    }
+                    if last {
+                        // The reader ends first if the other side answers.
+                        sleep(CLOSE_TIMEOUT).await;
+                        break;
+                    }
                 }
+            };
+            tokio::select! {
+                _ = closed.cancelled() => {}
+                () = send => writer.shut_down(),
             }
         });
 
         let reader = cdp.clone();
         tokio::spawn(async move {
-            while let Some(Ok(message)) = stream.next().await {
-                if let Message::Text(text) = message {
-                    reader.receive(&text);
+            let receive = async {
+                while let Some(Ok(message)) = stream.next().await {
+                    if let Message::Text(text) = message {
+                        reader.receive(&text);
+                    }
                 }
+            };
+            tokio::select! {
+                _ = reader.0.closed.cancelled() => {}
+                () = receive => {}
             }
             reader.shut_down();
         });
@@ -237,11 +257,42 @@ impl Cdp {
     /// Closes and waits, within reason, for the other side.
     pub async fn close_and_wait(&self) {
         self.close();
-        if tokio::time::timeout(Duration::from_secs(5), self.0.closed.cancelled())
+        if tokio::time::timeout(CLOSE_TIMEOUT, self.0.closed.cancelled())
             .await
             .is_err()
         {
             self.shut_down();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    /// A server that completes the handshake, then never reads nor answers.
+    #[tokio::test]
+    async fn closing_does_not_depend_on_the_other_side() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let _socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let cdp = Cdp::connect(&url, None).await.unwrap();
+        let mut events = cdp.subscribe();
+        let pending = tokio::spawn({
+            let cdp = cdp.clone();
+            async move { cdp.call("Page.enable", json!({}), None).await }
+        });
+        tokio::task::yield_now().await;
+        cdp.close();
+        let limit = CLOSE_TIMEOUT * 2;
+        let reply = tokio::time::timeout(limit, pending).await.unwrap().unwrap();
+        assert!(matches!(reply, Err(CdpError::Closed)), "{reply:?}");
+        assert!(events.recv().await.is_none());
+        server.abort();
     }
 }

@@ -1,0 +1,24 @@
+<div role="dialog" id="form"><h2>Edit List</h2><input maxlength="25" id="name_" value="Old"><textarea maxlength="100" id="about">about</textarea>
+<span role="checkbox" aria-checked="false" id="box">Private</span><input type="checkbox" aria-hidden="true">
+<a href="/i/lists/42/members">Manage members</a><button id="del">Delete List</button><button id="save" disabled>Save</button></div>
+<script>
+const changed = () => { save.disabled = false; };
+name_.oninput = changed;
+about.oninput = changed;
+box.onclick = () => { box.setAttribute('aria-checked', String(box.getAttribute('aria-checked') !== 'true')); changed(); };
+save.onclick = async () => {
+  await hit(`update-${name_.value}-${about.value}-${box.getAttribute('aria-checked')}`);
+  if (scenario === 'web-ignored') return;
+  await fetch('/i/api/graphql/h/ListUpdate');
+  form.remove();
+};
+del.onclick = () => {
+  document.body.insertAdjacentHTML('beforeend', '<div role="dialog" id="ask"><h2>Delete List?</h2><button id="no">Cancel</button><button id="yes">Delete</button></div>');
+  yes.onclick = async () => {
+    await hit('delete-' + location.pathname.split('/')[3]);
+    if (scenario === 'web-ignored') return;
+    await fetch('/i/api/graphql/h/ListDelete');
+    location.assign('/me/lists');
+  };
+};
+</script>

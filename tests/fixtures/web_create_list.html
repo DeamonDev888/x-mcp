@@ -1,0 +1,16 @@
+<div role="dialog"><input maxlength="25" id="name_"><textarea maxlength="100" id="about"></textarea>
+<span role="checkbox" aria-checked="false" id="box">Private</span><input type="checkbox" aria-hidden="true" id="hidden_">
+<button>Cancel</button><button id="next" disabled>Next</button></div>
+<script>
+// As X's checkbox does: it sends a synthetic click to the real input, which Obscura does not tick.
+box.onclick = () => hidden_.dispatchEvent(new MouseEvent('click'));
+hidden_.onchange = () => box.setAttribute('aria-checked', String(hidden_.checked));
+name_.oninput = () => { next.disabled = !name_.value; };
+next.onclick = async () => {
+  await hit(`create-${name_.value}-${about.value}-${box.getAttribute('aria-checked')}`);
+  await fetch('/i/api/graphql/h/ListCreate');
+  location.assign('/i/lists/555/members');
+};
+// As on X, Escape closes the form.
+addEventListener('keydown', (e) => { if (e.key === 'Escape') document.querySelector('[role=dialog]').remove(); });
+</script>

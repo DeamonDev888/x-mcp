@@ -5,16 +5,25 @@ use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
-    process::Stdio,
     time::Duration,
 };
-use tokio::{io::AsyncWriteExt, process::Command, sync::Mutex};
+use tokio::{io::AsyncWriteExt, sync::Mutex};
 
 /// Changing it means changing `ASSET` checksums too, from the release's `SHA256SUMS`.
 const VERSION: &str = "v0.3.0";
 /// Folder of the downloaded release; a path inside it is ours to fill.
 const DIR: &str = "obscura-v0.3.0-stealth";
 const RELEASES: &str = "https://github.com/h4ckf0r0day/obscura/releases/download";
+const UNPACK_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Removed when dropped, also when the download is abandoned half way.
+struct Staging(PathBuf);
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 /// Archive of this platform and its SHA-256.
 const ASSET: Option<(&str, &str)> = if cfg!(all(windows, target_arch = "x86_64")) {
@@ -68,18 +77,18 @@ pub(crate) async fn ensure(exe: &Path) -> Result<()> {
         ASSET.context("pas de version officielle d'Obscura pour ce système : OBSCURA_PATH")?;
     let parent = dir.parent().context("dossier d'Obscura sans parent")?;
     // Unpacked aside, then renamed: an interrupted download leaves nothing that looks installed.
-    let staging = parent.join(format!(".{DIR}-{:032x}", rand::random::<u128>()));
-    tokio::fs::create_dir_all(&staging).await?;
-    let result = install(&staging, dir, asset, checksum).await;
-    let _ = tokio::fs::remove_dir_all(&staging).await;
-    result.context("téléchargement d'Obscura")?;
+    let staging = Staging(parent.join(format!(".{DIR}-{:032x}", rand::random::<u128>())));
+    tokio::fs::create_dir_all(&staging.0).await?;
+    install(&staging.0, exe, asset, checksum)
+        .await
+        .context("téléchargement d'Obscura")?;
     if !exe.is_file() {
         bail!("l'archive d'Obscura ne contient pas {}", exe.display());
     }
     Ok(())
 }
 
-async fn install(staging: &Path, dir: &Path, asset: &str, checksum: &str) -> Result<()> {
+async fn install(staging: &Path, exe: &Path, asset: &str, checksum: &str) -> Result<()> {
     let url = format!("{RELEASES}/{VERSION}/{asset}");
     tracing::info!(%url, "Obscura absent, téléchargement");
     let client = reqwest::Client::builder()
@@ -108,22 +117,33 @@ async fn install(staging: &Path, dir: &Path, asset: &str, checksum: &str) -> Res
         Some(root) if cfg!(windows) => Path::new(&root).join("System32").join("tar.exe"),
         _ => "tar".into(),
     };
-    let status = Command::new(tar)
-        .arg("-xf")
-        .arg(&archive)
-        .arg("-C")
-        .arg(&unpacked)
-        .stdin(Stdio::null())
-        .status()
+    let mut tar = super::command(tar);
+    tar.arg("-xf").arg(&archive).arg("-C").arg(&unpacked);
+    let status = tokio::time::timeout(UNPACK_TIMEOUT, tar.status())
         .await
+        .context("décompression trop longue")?
         .context("tar")?;
     if !status.success() {
         bail!("décompression impossible ({status})");
     }
+    publish(&unpacked, exe).await
+}
+
+/// Renames the unpacked release into place. Another x-mcp may have done it meanwhile: its copy,
+/// possibly running already, is left alone.
+async fn publish(unpacked: &Path, exe: &Path) -> Result<()> {
+    if exe.is_file() {
+        return Ok(());
+    }
+    let dir = exe.parent().context("dossier d'Obscura sans parent")?;
     // Left over from a partial copy by hand: replaced.
     let _ = tokio::fs::remove_dir_all(dir).await;
-    tokio::fs::rename(&unpacked, dir).await?;
-    Ok(())
+    match tokio::fs::rename(unpacked, dir).await {
+        Err(e) if !exe.is_file() => {
+            Err(e).with_context(|| format!("installation impossible dans {}", dir.display()))
+        }
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -142,6 +162,22 @@ mod tests {
                 .unwrap()
                 .ends_with(DIR)
         );
+    }
+
+    #[tokio::test]
+    async fn an_installed_release_is_not_replaced() {
+        let root = std::env::temp_dir().join(format!("x-mcp-test-{:032x}", rand::random::<u128>()));
+        let (unpacked, exe) = (root.join("unpacked"), managed_path(&root));
+        for (file, content) in [
+            (unpacked.join(exe.file_name().unwrap()), "new"),
+            (exe.clone(), "old"),
+        ] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, content).unwrap();
+        }
+        publish(&unpacked, &exe).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "old");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
