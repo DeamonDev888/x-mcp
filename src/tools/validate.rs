@@ -88,8 +88,17 @@ pub fn profile_fields(
     bio: Option<&str>,
     location: Option<&str>,
     website: Option<&str>,
+    avatar: Option<&str>,
+    banner: Option<&str>,
 ) -> Result<()> {
+    for (what, path) in [("avatar_path", avatar), ("banner_path", banner)] {
+        if let Some(path) = path {
+            file(what, path)?;
+        }
+    }
     changes(&[
+        avatar.is_some(),
+        banner.is_some(),
         name.is_some(),
         bio.is_some(),
         location.is_some(),
@@ -114,10 +123,14 @@ pub fn changes(given: &[bool]) -> Result<()> {
 }
 
 pub fn media(path: &str) -> Result<&Path> {
+    file("media_path", path)
+}
+
+fn file<'a>(what: &str, path: &'a str) -> Result<&'a Path> {
     let path = Path::new(path);
     ensure!(
         path.is_absolute(),
-        "media_path doit être un chemin absolu : {}",
+        "{what} doit être un chemin absolu : {}",
         path.display()
     );
     ensure!(
@@ -164,9 +177,9 @@ mod tests {
         assert!(list_fields(Some(" "), None).is_err());
         assert!(list_fields(None, Some(&"a".repeat(101))).is_err());
         // An empty string clears a field, except the name.
-        assert!(profile_fields(None, Some(""), None, None).is_ok());
-        assert!(profile_fields(Some(""), None, None, None).is_err());
-        assert!(profile_fields(None, None, None, None).is_err());
+        assert!(profile_fields(None, Some(""), None, None, None, None).is_ok());
+        assert!(profile_fields(Some(""), None, None, None, None, None).is_err());
+        assert!(profile_fields(None, None, None, None, None, None).is_err());
     }
 
     #[test]

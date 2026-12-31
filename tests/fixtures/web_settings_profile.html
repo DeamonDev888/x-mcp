@@ -2,12 +2,34 @@
 <main role="main"><div role="dialog">
   <input name="name" value="Old Name"><textarea name="description"></textarea>
   <input name="location"><input name="url">
+  <input type="file" accept="image/png" hidden><input type="file" accept="image/png" hidden>
+  <div id="editor"></div>
   <button id="save" disabled><span>Save</span></button>
 </div></main>
 <script>
 const dialog = document.querySelector('[role=dialog]');
 dialog.addEventListener('input', () => { save.disabled = false; });
+// X's crop editor: it sizes the image, draws it, then exports the canvas.
+const chosen = [];
+dialog.querySelectorAll('input[type=file]').forEach((input, i) => input.onchange = async () => {
+  const bitmap = await createImageBitmap(input.files[0]);
+  const apply = document.createElement('button');
+  apply.textContent = 'Apply';
+  apply.onclick = () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    canvas.toBlob(async (blob) => {
+      const png = new DataView(await blob.arrayBuffer());
+      chosen.push(`image-${['banner', 'avatar'][i]}-${png.getUint32(16)}x${png.getUint32(20)}`);
+      apply.remove();
+      save.disabled = false;
+    });
+  };
+  editor.append(apply);
+});
 save.onclick = async () => {
+  for (const image of chosen) await hit(image);
   const field = (n) => dialog.querySelector(`[name="${n}"]`).value;
   await hit(`profile-${field('name')}-${field('description')}`);
   dialog.remove();

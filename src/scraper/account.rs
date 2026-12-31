@@ -1,5 +1,5 @@
 //! Accounts: reading them from X's API responses, editing our profile, muting and blocking.
-use super::*;
+use super::{profile_image::Slot, *};
 
 const NAME_FIELD: &str = r#"input[name="displayName"], [role="dialog"] input[name="name"]"#;
 const SAVE_PROFILE: &str = r#"[data-testid="Profile_Save_Button"]"#;
@@ -24,6 +24,9 @@ pub struct ProfileUpdate<'a> {
     pub bio: Option<&'a str>,
     pub location: Option<&'a str>,
     pub website: Option<&'a str>,
+    /// Image files: their centre is cropped to X's shapes.
+    pub avatar: Option<&'a Path>,
+    pub banner: Option<&'a Path>,
 }
 
 impl ProfileUpdate<'_> {
@@ -32,6 +35,8 @@ impl ProfileUpdate<'_> {
             && self.bio.is_none()
             && self.location.is_none()
             && self.website.is_none()
+            && self.avatar.is_none()
+            && self.banner.is_none()
         {
             bail!("aucun champ du profil à modifier");
         }
@@ -288,6 +293,13 @@ impl XScraper {
 
     pub async fn update_profile(&self, update: ProfileUpdate<'_>) -> Result<()> {
         update.check()?;
+        // Before opening X: an unreadable image changes nothing.
+        let mut images = Vec::new();
+        for (path, slot) in [(update.banner, Slot::Banner), (update.avatar, Slot::Avatar)] {
+            if let Some(path) = path {
+                images.push(profile_image::prepare(path, slot).await?);
+            }
+        }
         self.require_session().await?;
         self.goto("/settings/profile").await?;
         let name = [Sel::css(NAME_FIELD)];
@@ -314,6 +326,9 @@ impl XScraper {
                 bail!("le champ du profil n'a pas pris la valeur, rien n'a été enregistré");
             }
         }
+        for image in &images {
+            self.choose_image(image).await?;
+        }
         let classic = self.page.find(SAVE_PROFILE).await?;
         let is_classic = classic.is_some();
         let save = match classic {
@@ -329,7 +344,7 @@ impl XScraper {
         self.before_submit().await?;
         let responses = self
             .page
-            .capture_responses(&["update_profile", "UpdateProfile"], async {
+            .capture_responses(&["update_profile", "UpdateProfile", "upload.json"], async {
                 // A plain click: X's overlay catches a click aimed at the button's position.
                 save.call::<()>("el => { el.click(); }", Value::Null)
                     .await
@@ -345,7 +360,9 @@ impl XScraper {
             let gone = self.page.find(open).await?.is_none();
             Ok((gone && !self.state().await?.signed_out).then_some(()))
         };
-        match self.poll(secs(15), closed).await {
+        // The images are sent when saving.
+        let wait = if images.is_empty() { 15 } else { 60 };
+        match self.poll(secs(wait), closed).await {
             Ok(Some(())) => Ok(()),
             _ => Err(self.unconfirmed(action).await),
         }

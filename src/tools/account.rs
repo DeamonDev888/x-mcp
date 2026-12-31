@@ -16,6 +16,7 @@ use litemcp::{
 };
 use serde::Deserialize;
 use serde_json::json;
+use std::path::Path;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Deserialize)]
@@ -35,6 +36,8 @@ struct ProfileParams {
     bio: Option<String>,
     location: Option<String>,
     website: Option<String>,
+    avatar_path: Option<String>,
+    banner_path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -101,14 +104,22 @@ pub fn register(registrar: Registrar) -> Registrar {
         .tool(
             "update_x_profile",
             adds("Modifier mon profil", true),
-            "Modifie votre profil public. Donnez au moins un champ ; seuls les champs donnés \
-             changent, et une chaîne vide efface la bio, la localisation ou le site. En cas \
+            "Modifie votre profil public, photo et bannière comprises. Donnez au moins un champ ; \
+             seuls les champs donnés changent, et une chaîne vide efface la bio, la localisation ou le site. En cas \
              d'erreur renvoyée par X, elle est signalée.",
             zod::object()
                 .opt("name", text("Nom affiché, 50 caractères au maximum"))
                 .opt("bio", text("Bio, 160 caractères au maximum"))
                 .opt("location", text("Localisation, 30 caractères au maximum"))
-                .opt("website", text("Site web, 100 caractères au maximum")),
+                .opt("website", text("Site web, 100 caractères au maximum"))
+                .opt(
+                    "avatar_path",
+                    text("Photo de profil : chemin absolu d'un PNG, JPEG ou WebP, recadré au centre en carré"),
+                )
+                .opt(
+                    "banner_path",
+                    text("Bannière : chemin absolu d'un PNG, JPEG ou WebP, recadré au centre en 3:1"),
+                ),
             XTools::update_x_profile,
         )
         .tool(
@@ -186,12 +197,16 @@ impl XTools {
                 p.bio.as_deref(),
                 p.location.as_deref(),
                 p.website.as_deref(),
+                p.avatar_path.as_deref(),
+                p.banner_path.as_deref(),
             )?;
             let update = ProfileUpdate {
                 name: p.name.as_deref(),
                 bio: p.bio.as_deref(),
                 location: p.location.as_deref(),
                 website: p.website.as_deref(),
+                avatar: p.avatar_path.as_deref().map(Path::new),
+                banner: p.banner_path.as_deref().map(Path::new),
             };
             self.write(ct, async |x| x.update_profile(update).await)
                 .await?;

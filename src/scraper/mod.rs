@@ -9,6 +9,7 @@ mod interactions;
 mod js;
 mod lists;
 mod posts;
+mod profile_image;
 pub(crate) use posts::split_content;
 mod read;
 mod web;
@@ -22,7 +23,7 @@ use rand::Rng;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };

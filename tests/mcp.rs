@@ -303,6 +303,8 @@ fn the_catalogue_matches_the_typescript_server() {
         (
             "update_x_profile",
             vec![
+                "avatar_path?:string",
+                "banner_path?:string",
                 "bio?:string",
                 "location?:string",
                 "name?:string",

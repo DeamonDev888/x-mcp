@@ -1,8 +1,24 @@
-# x-mcp
+# X MCP
 
-Serveur MCP pour X (Twitter), écrit en Rust, qui pilote le navigateur sans tête
-[Obscura](https://github.com/h4ckf0r0day/obscura) **toujours en mode stealth**. Il lit des tweets,
-gère des listes et des comptes, et publie. Le protocole MCP est servi par la bibliothèque `litemcp`.
+**X (Twitter) entre les mains de votre IA. Sans API, gratuit, illimité.**
+
+[Site web](https://deamondev888.github.io/x-mcp/) · [Démarrer](#démarrer-en-3-étapes)
+
+X MCP permet à votre assistant d'utiliser X comme vous le feriez, avec votre propre compte, comme
+aucun autre serveur MCP ne le fait.
+
+- **Lire et scraper** : fil d'accueil, recherche, profils, listes, réponses, notifications.
+- **Agir et automatiser** : publier, répondre, aimer, repartager, suivre, gérer vos listes.
+- **Lancer un agent autonome** : en 2 clics, avec l'agent X de Swarm Control dans MCP Control.
+
+Pas de clé, pas d'abonnement développeur : vous vous connectez une fois, votre IA fait le reste.
+
+![X MCP dans la Boutique de MCP Control](docs/images/boutique-x-mcp.png)
+
+![Le modèle d'agent « x » de Swarm Control, dans le studio de création de MCP Control](docs/images/swarm-agent-x.png)
+
+Sous le capot : un serveur écrit en Rust, qui pilote le navigateur sans tête
+[Obscura](https://github.com/h4ckf0r0day/obscura) **toujours en mode stealth**.
 
 > Automatiser X peut enfreindre ses conditions d'utilisation et mener à une restriction ou à une
 > suspension du compte. Les actions sont réelles et immédiates.
@@ -39,23 +55,42 @@ Les libellés français de la nouvelle interface et les demandes d'abonnement à
 sont pas vérifiés non plus. Avec l'ancienne interface, X renvoyait à ce navigateur un résultat vide à
 la publication d'un tweet et refusait la modification du profil.
 
-## Démarrer
+## Démarrer en 3 étapes
 
-Il faut :
+### 1. Installer
 
-- Rust 1.89 ou plus récent, ou un binaire des *Releases* GitHub, ou `cargo install litemcp-x` (les
-  versions publiées avant la 3.2.0 n'ont pas le stealth obligatoire) ;
-- Chrome ou Edge, seulement pour la fenêtre où vous vous connectez vous-même (jamais pour piloter X) ;
-- PostgreSQL avec pgvector, facultatif, pour enregistrer les tweets.
+**Le plus simple :** ouvrez la Boutique de [MCP Control](https://github.com/DeamonDev888/mcp-control),
+cherchez **X MCP**, cliquez **Installer**.
+
+**Sans MCP Control**, sous Windows, depuis le dossier du projet :
 
 ```
 copy .env.example .env
 bin\launch.bat
 ```
 
+Il faut alors Rust 1.89 ou plus récent. Vous pouvez aussi prendre un binaire des *Releases* GitHub, ou
+`cargo install litemcp-x` (les versions publiées avant la 3.2.0 n'ont pas le stealth obligatoire).
+
 Le script compile le programme s'il n'existe pas encore, puis sert sur `http://localhost:3142/mcp`
 (`--port` ou `FASTMCP_PORT` pour en changer). Après une modification du code, recompilez avec
-`cargo build --release`.
+`cargo build --release`. PostgreSQL avec pgvector est facultatif, pour enregistrer les tweets.
+
+### 2. Se connecter à X
+
+Dites à votre IA : **« connecte-moi à X »**. Une fenêtre Chrome ou Edge s'ouvre (elle ne sert qu'à
+cela, jamais à piloter X), vous vous connectez vous-même, elle se referme. Le programme ne voit jamais
+votre mot de passe. Les autres façons de se connecter sont [plus bas](#se-connecter-à-x).
+
+### 3. Brancher votre IA
+
+Avec Claude Code (port `3170` si installé par MCP Control, `3142` avec `launch.bat`) :
+
+```
+claude mcp add --transport http x http://localhost:3142/mcp
+```
+
+Puis demandez par exemple : « Que dit mon fil X ce matin ? »
 
 ## Obscura
 
@@ -180,7 +215,7 @@ dans `.env.example`.
 | `update_x_list` | `list_id`, `name?`, `description?`, `private?` |
 | `get_x_account_info` | `username?` (le compte connecté) |
 | `list_x_following`, `list_x_followers` | `username?`, `limit?` (20) |
-| `update_x_profile` | `name?`, `bio?`, `location?`, `website?` |
+| `update_x_profile` | `name?`, `bio?`, `location?`, `website?`, `avatar_path?`, `banner_path?` |
 | `mute_x_user`, `unmute_x_user` | `username` |
 | `block_x_user`, `unblock_x_user` | `username` |
 | `post_x_tweet` | `content`, `media_path?` |

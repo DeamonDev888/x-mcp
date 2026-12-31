@@ -916,6 +916,33 @@ async fn web_edits_the_profile() {
 }
 
 #[tokio::test]
+async fn web_changes_the_avatar_and_banner() {
+    let image = std::env::temp_dir().join(format!("x-mcp-avatar-{}.jpg", std::process::id()));
+    image::RgbImage::new(640, 480).save(&image).unwrap();
+    let f = Fixture::new("web").await;
+    let update = ProfileUpdate {
+        avatar: Some(&image),
+        banner: Some(&image),
+        ..ProfileUpdate::default()
+    };
+    f.x.update_profile(update).await.unwrap();
+    assert_eq!(
+        f.events(),
+        [
+            "image-banner-1500x500",
+            "image-avatar-400x400",
+            "profile-Old Name-"
+        ]
+    );
+    // Refused before anything is opened.
+    std::fs::write(&image, b"not an image").unwrap();
+    let error = plain_error(f.x.update_profile(update).await);
+    assert!(error.contains("illisible"), "{error}");
+    let _ = std::fs::remove_file(&image);
+    f.done().await;
+}
+
+#[tokio::test]
 async fn web_reads_an_empty_page() {
     let f = Fixture::new("web").await;
     let timeline = f.x.notifications(true, 5).await.unwrap();
