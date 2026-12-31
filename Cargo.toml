@@ -17,6 +17,7 @@ exclude = [
     "failures",
     "obscura_data",
     ".env",
+    ".claude",
     "TODO.md",
     "watch_seen.json",
     "session.dat*",

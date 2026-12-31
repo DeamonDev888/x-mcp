@@ -1,26 +1,36 @@
 # x-mcp
 
-Serveur MCP pour X (Twitter), écrit en Rust. Il lit des tweets, gère des listes et publie, à travers
-le navigateur sans interface [Obscura](https://github.com/h4ckf0r0day/obscura). Le protocole MCP est
-servi par la bibliothèque `litemcp`.
+Serveur MCP pour X (Twitter), écrit en Rust, qui pilote le navigateur sans tête
+[Obscura](https://github.com/h4ckf0r0day/obscura) **toujours en mode stealth**. Il lit des tweets,
+gère des listes et des comptes, et publie. Le protocole MCP est servi par la bibliothèque `litemcp`.
 
-> Automatiser X peut enfreindre ses conditions d'utilisation et mener à une restriction du compte.
-> Obscura est toujours lancé avec `--stealth`, par défaut et sans réglage pour le retirer. Son effet
-> dépend de la façon dont Obscura est compilé : voir [docs/STEALTH.md](docs/STEALTH.md).
-> Les publications sont réelles et immédiates.
+> Automatiser X peut enfreindre ses conditions d'utilisation et mener à une restriction ou à une
+> suspension du compte. Les actions sont réelles et immédiates.
 
-## Décision : pas d'API officielle
+## Principes
 
-Ce projet ne passe jamais par l'API officielle de X. Ne pas la proposer ni l'ajouter.
+- **Stealth par défaut et obligatoire** : aucun réglage ne le retire ([docs/STEALTH.md](docs/STEALTH.md)).
+- **Obscura seulement** pour piloter X : sans tête, léger, téléchargé par le serveur.
+- **Jamais l'API officielle de X** : ne pas la proposer ni l'ajouter.
+- **Pas de succès supposé** : une action non confirmée est signalée comme un échec.
+
+## État actuel (2026-12-31)
+
+X sert à certains comptes une nouvelle interface web que x-mcp ne sait pas encore piloter.
+
+| Fonction | État avec cette interface |
+|---|---|
+| Fil d'accueil, tweets d'un profil | Vérifié en direct |
+| Fiche d'un compte, sourdine, blocage | Ne fonctionnent pas |
+| Actions depuis un profil (suivre, listes) | Non vérifiées, probablement touchées |
+| Publier un tweet, modifier le profil | Refusés par X à ce navigateur |
 
 ## Démarrer
 
 Il faut :
 
-- Rust 1.89 ou plus récent (`litemcp` 0.13.0 est résolu automatiquement depuis crates.io) ;
-- ou installez directement avec `cargo install litemcp-x`, ou téléchargez le binaire Windows / Linux / macOS depuis les *Releases* GitHub ;
-- Obscura : rien à installer. C'est une dépendance que le serveur télécharge lui-même au premier
-  besoin (voir plus bas) ;
+- Rust 1.89 ou plus récent, ou un binaire des *Releases* GitHub, ou `cargo install litemcp-x` (les
+  versions publiées avant la 3.2.0 n'ont pas le stealth obligatoire) ;
 - Chrome ou Edge, seulement pour la fenêtre de connexion ;
 - PostgreSQL avec pgvector, facultatif, pour enregistrer les tweets.
 
@@ -29,8 +39,38 @@ copy .env.example .env
 bin\launch.bat
 ```
 
-Le script compile le programme s'il n'existe pas encore, puis sert sur `http://localhost:3142/mcp` (`--port` ou `FASTMCP_PORT` pour en changer).
-Après une modification du code, recompilez avec `cargo build --release`.
+Le script compile le programme s'il n'existe pas encore, puis sert sur `http://localhost:3142/mcp`
+(`--port` ou `FASTMCP_PORT` pour en changer). Après une modification du code, recompilez avec
+`cargo build --release`.
+
+## Obscura
+
+Obscura est une dépendance, rien à installer. S'il manque, le serveur télécharge au premier besoin la
+version officielle v0.3.0 `no-render-stealth` (environ 50 Mo) depuis les
+[versions publiées](https://github.com/h4ckf0r0day/obscura/releases), vérifie sa somme SHA-256 et
+l'installe dans `vendor/obscura-v0.3.0-stealth/`. `OBSCURA_PATH` désigne un autre binaire, qui n'est
+alors jamais téléchargé ni remplacé, et qui peut ne pas offrir le stealth complet.
+
+Le serveur ajoute aux pages ce qui manque à Obscura pour que X démarre (`src/browser/compat.js`).
+
+Obscura démarre au premier besoin et s'arrête après 5 minutes sans usage
+(`X_BROWSER_IDLE_TIMEOUT_SECS`). `x_browser_control` permet de le redémarrer.
+
+### Mémoire et processus orphelins
+
+Au-delà de `X_BROWSER_MAX_MEMORY_MB` (1024 Mo par défaut, 0 : pas de limite), Obscura est recyclé dès
+qu'aucune page n'est ouverte ; au double de cette valeur, il l'est aussitôt, et l'appel en cours
+échoue. La mémoire est mesurée toutes les 5 secondes et avant d'ouvrir une page.
+
+Sous Windows, Obscura et ses workers meurent avec le serveur, même s'il plante. Ailleurs, un plantage
+peut laisser un processus : chaque serveur note ceux qu'il lance (dossier temporaire
+`x-mcp-browsers`) et arrête, à son démarrage et avant de lancer Obscura, ceux dont le serveur a
+disparu. Un Obscura lancé par un autre programme ou par un x-mcp encore actif n'est jamais touché.
+
+`x_scrape_status` et `x://status` donnent, sous `browser`, le nombre de processus Obscura
+(`process_count`), leur mémoire (`total_memory_mb`, et `processes` avec PID et mémoire de chacun),
+et les orphelins (`orphan_count`). `origin` vaut `server` (ce serveur), `other_server`, `orphan` ou
+`external`.
 
 ## Se connecter à X
 
@@ -123,33 +163,6 @@ dans `.env.example`.
 | `retweet_x_tweet`, `unretweet_x_tweet` | `tweet_id` |
 | `follow_x_user`, `unfollow_x_user` | `username` |
 
-Si Obscura manque, le serveur télécharge la version officielle v0.3.0 (archive `no-render-stealth`,
-environ 50 Mo) depuis les [versions publiées](https://github.com/h4ckf0r0day/obscura/releases),
-vérifie sa somme de contrôle SHA-256 et l'installe dans `vendor/obscura-v0.3.0-stealth/`. Le premier
-appel prend donc plus longtemps. `OBSCURA_PATH` désigne un autre binaire, qui n'est alors jamais
-téléchargé ni remplacé.
-
-Avec Obscura 0.3.0, la rédaction de X peut se figer : la publication est alors signalée en échec.
-Sans moteur de rendu, un échec de publication laisse le texte de la page au lieu d'une capture d'écran.
-
-Obscura démarre au premier besoin et s'arrête après 5 minutes sans usage
-(`X_BROWSER_IDLE_TIMEOUT_SECS`). `x_browser_control` permet de le redémarrer s'il ne répond plus.
-
-### Mémoire et processus orphelins
-
-Au-delà de `X_BROWSER_MAX_MEMORY_MB` (1024 Mo par défaut, 0 : pas de limite), Obscura est recyclé dès
-qu'aucune page n'est ouverte ; au double de cette valeur, il l'est aussitôt, et l'appel en cours
-échoue. La mémoire est mesurée toutes les 5 secondes et avant d'ouvrir une page.
-
-Sous Windows, Obscura et ses workers meurent avec le serveur, même s'il plante. Ailleurs, un plantage
-peut laisser un processus : chaque serveur note ceux qu'il lance (dossier temporaire
-`x-mcp-browsers`) et arrête, à son démarrage et avant de lancer Obscura, ceux dont le serveur a
-disparu. Un Obscura lancé par un autre programme ou par un x-mcp encore actif n'est jamais touché.
-
-`x_scrape_status` et `x://status` donnent, sous `browser`, le nombre de processus Obscura
-(`process_count`), leur mémoire (`total_memory_mb`, et `processes` avec PID et mémoire de chacun),
-et les orphelins (`orphan_count`). `origin` vaut `server` (ce serveur), `other_server`, `orphan` ou
-`external`.
 
 ### Bridge IN : réveiller un agent
 
@@ -163,6 +176,12 @@ La ressource `x://status` donne le même contenu que `x_scrape_status`.
 
 Si un outil d'écriture dépasse son délai, il le dit : l'action a pu aboutir, vérifiez sur X avant de
 recommencer.
+
+## Refus de X
+
+X refuse certaines actions à ce navigateur, même en mode stealth : publication d'un tweet,
+modification du profil, parfois recherche, abonnés d'un autre compte ou déblocage. Le serveur les
+signale en échec. Il ne résout ni CAPTCHA ni vérification de compte.
 
 ## Développement
 
@@ -178,7 +197,7 @@ Les tests n'agissent jamais sur X.
 | `src/tools/` | Outils MCP, un fichier par domaine ; `run.rs` gère délais, pages et session |
 | `src/auth/` | Connexion, stockage chiffré et état de la session |
 | `src/scraper/` | Tout ce qui dépend des pages de X |
-| `src/browser/` | Processus Obscura et client CDP |
+| `src/browser/` | Obscura : téléchargement, stealth, compatibilité, mémoire, client CDP |
 | `src/enhancer.rs`, `src/vectors.rs`, `src/db.rs` | Enrichissement et stockage des tweets |
 
 ### Différences avec la version TypeScript
