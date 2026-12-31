@@ -91,6 +91,14 @@
   .steps h3 { font-size: 1.625rem; margin-bottom: 10px; }
   .steps p { max-width: 62ch; color: var(--muted); }
   .steps b, .steps p a { color: var(--ink); }
+  .way { max-width: 640px; margin-top: 16px; padding: 18px 20px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
+  .way h4 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0 0 6px; font-size: 1.1rem; line-height: 1.3; }
+  .way h4 span { padding: 2px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: .78rem; font-weight: 500; color: var(--muted); }
+  .dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+  .steps .dl a { display: grid; padding: 10px 14px; border: 2px solid var(--line); border-radius: 10px; font-weight: 600; text-decoration: none; }
+  .steps .dl a:hover { border-color: var(--orange); }
+  .dl small { font-weight: 400; color: var(--muted); }
+  .way .hint { margin-top: 10px; font-size: .88rem; }
   .cmd { position: relative; margin-top: 18px; max-width: 640px; border-radius: 10px; background: var(--black); color: #f3f4f5; }
   .cmd pre { margin: 0; padding: 18px 64px 18px 20px; overflow-x: auto; font-size: .9rem; line-height: 1.7; }
   .copy { position: absolute; top: 8px; right: 8px; display: grid; place-items: center; width: 44px; height: 44px;
@@ -327,15 +335,22 @@
       <span class="num" aria-hidden="true">1</span>
       <div>
         <h3>Installer</h3>
-        <p>Dans la Boutique de <a href="https://github.com/DeamonDev888/mcp-control">MCP Control</a>, cherchez <b>X MCP</b> puis <b>Installer</b>. Sans MCP Control, sous Windows, avec Rust 1.89 ou plus récent, depuis le dossier du projet :</p>
-<div class="cmd"><pre>copy .env.example .env
-bin\launch.bat</pre></div>
-        <p>Sans compiler, prenez le binaire de la dernière version :
-          <a href="https://github.com/DeamonDev888/x-mcp/releases/latest/download/x-mcp-windows-x86_64.exe">Windows</a>,
-          <a href="https://github.com/DeamonDev888/x-mcp/releases/latest/download/x-mcp-linux-x86_64">Linux</a>,
-          <a href="https://github.com/DeamonDev888/x-mcp/releases/latest/download/x-mcp-macos-aarch64">macOS Apple Silicon</a>,
-          <a href="https://github.com/DeamonDev888/x-mcp/releases/latest/download/x-mcp-macos-x86_64">macOS Intel</a>
-          (<a href="https://github.com/DeamonDev888/x-mcp/releases/latest/download/SHA256SUMS.txt">SHA-256</a>).</p>
+        <p>Choisissez <b>une seule</b> de ces deux façons.</p>
+        <div class="way">
+          <h4>Avec MCP Control <span>le plus simple</span></h4>
+          <p>Ouvrez la Boutique de <a href="https://github.com/DeamonDev888/mcp-control">MCP Control</a>, cherchez <b>X MCP</b>, puis cliquez <b>Installer</b>.</p>
+        </div>
+        <div class="way">
+          <h4>Télécharger le programme <span>sans compiler</span></h4>
+          <p>Dernière version, pour votre système :</p>
+          <div class="dl">
+            <a href="https://github.com/DeamonDev888/x-mcp/releases/latest/download/x-mcp-windows-x86_64.exe">Windows<small>x86_64</small></a>
+            <a href="https://github.com/DeamonDev888/x-mcp/releases/latest/download/x-mcp-linux-x86_64">Linux<small>x86_64</small></a>
+            <a href="https://github.com/DeamonDev888/x-mcp/releases/latest/download/x-mcp-macos-aarch64">macOS<small>Apple Silicon</small></a>
+            <a href="https://github.com/DeamonDev888/x-mcp/releases/latest/download/x-mcp-macos-x86_64">macOS<small>Intel</small></a>
+          </div>
+          <p class="hint"><a href="https://github.com/DeamonDev888/x-mcp/releases/latest/download/SHA256SUMS.txt">Vérifier le fichier (SHA-256)</a></p>
+        </div>
       </div>
       <svg viewBox="0 0 360 200" aria-hidden="true">
         <g fill="var(--panel)"><rect x="0" y="26" width="104" height="148" rx="16"/><rect x="256" y="26" width="104" height="148" rx="16"/></g>
@@ -371,7 +386,7 @@ bin\launch.bat</pre></div>
       <span class="num" aria-hidden="true">3</span>
       <div>
         <h3>Brancher votre IA</h3>
-        <p>Avec Hermes (port 3170 via MCP Control, 3142 via <code>launch.bat</code>) :</p>
+        <p>Avec Hermes (port 3170 via MCP Control, 3142 avec le programme téléchargé) :</p>
 <div class="cmd"><pre>hermes mcp add x --url http://localhost:3142/mcp</pre></div>
         <p>Avec la CLI d'Antigravity :</p>
 <div class="cmd"><pre>agy mcp add x http://localhost:3142/mcp</pre></div>
