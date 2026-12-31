@@ -56,6 +56,9 @@ pub struct BrowserConfig {
     /// The browser is stopped after this long without a page; zero: never.
     /// X_BROWSER_IDLE_TIMEOUT_SECS, default 300.
     pub idle_timeout: Duration,
+    /// Resident memory above which the browser is recycled, open pages being spared until twice
+    /// that; 0: no limit. X_BROWSER_MAX_MEMORY_MB, default 1024.
+    pub max_memory_mb: u64,
     /// Where screenshots of failed posts are written.
     pub failure_dir: PathBuf,
     /// Tests only: permit loopback pages.
@@ -110,6 +113,10 @@ impl Config {
         if max_pages == 0 {
             bail!("X_MAX_PAGES must be at least 1");
         }
+        let max_memory_mb = vars.number("X_BROWSER_MAX_MEMORY_MB", 1024)?;
+        if (1..128).contains(&max_memory_mb) {
+            bail!("X_BROWSER_MAX_MEMORY_MB must be 0 (no limit) or at least 128");
+        }
         let login_timeout = vars.number("X_LOGIN_TIMEOUT_SECS", 600)?;
         if login_timeout == 0 {
             bail!("X_LOGIN_TIMEOUT_SECS must be at least 1");
@@ -123,15 +130,8 @@ impl Config {
         };
         let obscura_path = match vars.get("OBSCURA_PATH") {
             Some(path) => root.join(path),
-            None => {
-                let exe = format!("obscura{}", std::env::consts::EXE_SUFFIX);
-                let vendored = root.join("vendor").join("obscura").join(exe);
-                if vendored.is_file() {
-                    vendored
-                } else {
-                    "obscura".into()
-                }
-            }
+            // The official release, downloaded on first use (`browser::download`).
+            None => crate::browser::download::managed_path(root),
         };
         let db = match vars.raw("DB_PASSWORD") {
             Some(password) => Some(DbConfig {
@@ -187,6 +187,7 @@ impl Config {
                 proxy: vars.get("OBSCURA_PROXY").map(str::to_owned),
                 max_pages,
                 idle_timeout: Duration::from_secs(vars.number("X_BROWSER_IDLE_TIMEOUT_SECS", 300)?),
+                max_memory_mb,
                 failure_dir: root.join("failures"),
                 allow_private_network: false,
             },

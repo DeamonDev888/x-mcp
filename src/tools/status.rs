@@ -19,9 +19,9 @@ struct ControlParams {
     action: String,
 }
 
-const INSTALL_GUIDE: &str = "Installez Obscura depuis \
-    https://github.com/h4ckf0r0day/obscura/releases dans vendor/obscura/, ou indiquez son chemin \
-    dans OBSCURA_PATH.";
+const INSTALL_GUIDE: &str = "Obscura est téléchargé au premier besoin. Si cela échoue, vérifiez \
+    l'accès à github.com, ou indiquez dans OBSCURA_PATH un binaire de \
+    https://github.com/h4ckf0r0day/obscura/releases.";
 
 pub fn register(registrar: Registrar) -> Registrar {
     let registrar = registrar.tool(
@@ -40,7 +40,7 @@ pub fn register(registrar: Registrar) -> Registrar {
         "x_scrape_status",
         read_only("État du serveur").open_world(false),
         "Indique l'état du serveur : version, base de données, session X, navigateur Obscura \
-         installé. Ne lance pas le navigateur et ne contacte pas X.",
+         installé, processus Obscura en cours (nombre, PID, mémoire, orphelins). Ne lance pas le navigateur et ne contacte pas X.",
         zod::object(),
         XTools::x_scrape_status,
     )

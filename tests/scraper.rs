@@ -1,4 +1,4 @@
-//! The scraper against local pages that imitate X. Needs vendor/obscura/obscura.exe.
+//! The scraper against local pages that imitate X. Needs vendor/obscura-v0.3.0-stealth/obscura.exe.
 use axum::{
     Router,
     extract::{Path as UrlPath, State},
@@ -15,7 +15,7 @@ use x_mcp::{
     auth::{AuthError, AuthState},
     browser::Browser,
     config::BrowserConfig,
-    scraper::XScraper,
+    scraper::{Moderation, ProfileUpdate, XScraper},
 };
 
 /// A browser per test would be heavy with every test at once.
@@ -64,10 +64,12 @@ impl Fixture {
         let failures =
             std::env::temp_dir().join(format!("x-mcp-scraper-{}-{port}", std::process::id()));
         let browser = Browser::new(BrowserConfig {
-            obscura_path: Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/obscura/obscura.exe"),
+            obscura_path: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("vendor/obscura-v0.3.0-stealth/obscura.exe"),
             proxy: None,
             max_pages: 1,
             idle_timeout: Duration::ZERO,
+            max_memory_mb: 0,
             failure_dir: failures.clone(),
             allow_private_network: true,
         });
@@ -92,6 +94,13 @@ impl Fixture {
         self.browser.close().await;
         let _ = std::fs::remove_dir_all(&self.failures);
     }
+}
+
+/// Whether the last of "mute" / "unmute" (or "block" / "unblock") was the former.
+fn is_on(events: &[String], name: &str) -> bool {
+    let undo = format!("un{name}");
+    let last = events.iter().rev().find(|e| *e == name || **e == undo);
+    last.is_some_and(|e| e == name)
 }
 
 async fn page(State(site): State<Arc<Site>>, uri: Uri) -> Response {
@@ -158,12 +167,46 @@ async fn page(State(site): State<Arc<Site>>, uri: Uri) -> Response {
         ["i", "web", "status", _] => status,
         ["compose", "post"] => include_str!("fixtures/composer.html"),
         ["me", "lists"] | ["i", "lists"] => include_str!("fixtures/lists.html"),
+        [
+            "i",
+            "api",
+            ..,
+            operation @ ("ListMembers" | "Following" | "Followers"),
+        ] => {
+            // Followers: the shape of X's older endpoints.
+            let user = if operation == "Followers" {
+                r#"{"legacy":{"screen_name":"old","name":"Old","followers_count":3}}"#
+            } else {
+                r#"{"core":{"screen_name":"alice","name":"Alice"},"relationship_counts":{"followers":5,"following":2},"relationship_perspectives":{"following":true}}"#
+            };
+            let body =
+                format!(r#"{{"data":{{"entries":[{{"user_results":{{"result":{user}}}}}]}}}}"#);
+            return ([("content-type", "application/json")], body).into_response();
+        }
+        ["i", "api", .., "UserByScreenName"] => {
+            let events = site.events.lock().unwrap();
+            let body = format!(
+                r#"{{"data":{{"user":{{"result":{{"core":{{"screen_name":"me","name":"Me"}},"profile_bio":{{"description":"hello"}},"relationship_perspectives":{{"muting":{},"blocking":{}}}}}}}}}}}"#,
+                is_on(&events, "mute"),
+                is_on(&events, "block"),
+            );
+            return ([("content-type", "application/json")], body).into_response();
+        }
+        ["mutes" | "blocks", ..] => {
+            let body = r#"{"errors":[{"message":"page does not exist"}]}"#;
+            return ([("content-type", "application/json")], body).into_response();
+        }
         ["i", "api", ..] => {
             let lists = r#"{"data":{"lists":[{"id_str":"42","name":"Crypto","mode":"Private","member_count":7},{"id_str":"43","name":"Crypto FR","mode":"Public"}]}}"#;
             return ([("content-type", "application/json")], lists).into_response();
         }
         ["i", "lists", "create"] => include_str!("fixtures/create_list.html"),
         ["i", "lists", "77", "info"] => return Redirect::to("/i/lists/78/info").into_response(),
+        ["i", "lists", "20"] => include_str!("fixtures/edit_list.html"),
+        ["i", "lists", _, "members"] | [_, "following" | "followers"] => {
+            include_str!("fixtures/users.html")
+        }
+        ["settings", "profile"] => include_str!("fixtures/settings_profile.html"),
         ["i", "lists", _, "info"] => include_str!("fixtures/list_info.html"),
         ["i", "lists", ..] => "<h1>List</h1>",
         ["NASA"] => include_str!("fixtures/signed_out_profile.html"),
@@ -190,6 +233,14 @@ async fn page(State(site): State<Arc<Site>>, uri: Uri) -> Response {
         .replace("{{title}}", "Fixture / X")
         .replace("{{scenario}}", scenario)
         .replace("{{user}}", segments.first().unwrap_or(&""));
+    let events = site.events.lock().unwrap().clone();
+    let entry = |name: &str| match is_on(&events, name) {
+        true => format!("un{name}"),
+        false => name.to_owned(),
+    };
+    let html = html
+        .replace("{{mute}}", &entry("mute"))
+        .replace("{{block}}", &entry("block"));
     Html(html).into_response()
 }
 
@@ -577,5 +628,98 @@ async fn batches() {
         auth_state(f.x.bulk_add_users(&users[1..], "News").await),
         Some(AuthState::Expired)
     );
+    f.done().await;
+}
+
+// Accounts and list members
+
+#[tokio::test]
+async fn reads_accounts_from_both_shapes() {
+    let f = Fixture::new("").await;
+    let members = f.x.list_members("42", 10).await.unwrap();
+    assert_eq!(members.len(), 1);
+    let alice = &members[0];
+    assert_eq!(
+        (alice.username.as_str(), alice.followers),
+        ("alice", Some(5))
+    );
+    assert_eq!(alice.followed_by_me, Some(true));
+    assert_eq!(f.x.following(None, 10).await.unwrap()[0].username, "alice");
+    let old = f.x.followers(Some("bob"), 10).await.unwrap();
+    assert_eq!(
+        (old[0].username.as_str(), old[0].followers),
+        ("old", Some(3))
+    );
+    let me = f.x.account_info(None).await.unwrap();
+    assert_eq!((me.username.as_str(), me.bio.as_str()), ("me", "hello"));
+    f.done().await;
+}
+
+#[tokio::test]
+async fn removes_a_list_member_once() {
+    let f = Fixture::new("member").await;
+    f.x.remove_user_from_list("alice", "Crypto").await.unwrap();
+    assert_eq!(f.events(), ["remove-alice-Crypto"]);
+    // Not a member of this one: nothing to submit.
+    f.x.remove_user_from_list("alice", "News").await.unwrap();
+    assert_eq!(f.events().len(), 1);
+    f.done().await;
+}
+
+#[tokio::test]
+async fn updates_a_list() {
+    let f = Fixture::new("").await;
+    f.x.update_list("20", Some("New"), None, Some(true))
+        .await
+        .unwrap();
+    assert_eq!(f.events(), ["update-New-about-true"]);
+    assert!(plain_error(f.x.update_list("20", None, None, None).await).contains("aucun champ"));
+    f.done().await;
+
+    let f = Fixture::new("ignored").await;
+    let error = plain_error(f.x.update_list("20", Some("New"), None, None).await);
+    assert!(error.contains("non confirmé"), "{error}");
+    f.done().await;
+}
+
+#[tokio::test]
+async fn edits_only_the_given_profile_fields() {
+    let f = Fixture::new("").await;
+    let update = ProfileUpdate {
+        bio: Some("hi"),
+        ..ProfileUpdate::default()
+    };
+    f.x.update_profile(update).await.unwrap();
+    assert_eq!(f.events(), ["profile-Old Name-hi"]);
+    let nothing = f.x.update_profile(ProfileUpdate::default()).await;
+    assert!(plain_error(nothing).contains("aucun champ"));
+    f.done().await;
+}
+
+#[tokio::test]
+async fn mutes_and_blocks_once() {
+    let f = Fixture::new("").await;
+    for action in [Moderation::Mute, Moderation::Mute, Moderation::Unmute] {
+        f.x.moderate("alice", action).await.unwrap();
+    }
+    for action in [Moderation::Block, Moderation::Unblock] {
+        f.x.moderate("alice", action).await.unwrap();
+    }
+    assert_eq!(f.events(), ["mute", "unmute", "block", "unblock"]);
+    f.done().await;
+
+    let f = Fixture::new("ignored").await;
+    let error = plain_error(f.x.moderate("alice", Moderation::Mute).await);
+    assert!(error.contains("non confirmé"), "{error}");
+    f.done().await;
+}
+
+#[tokio::test]
+async fn an_applied_action_succeeds_despite_the_http_answer() {
+    let f = Fixture::new("refused-answer").await;
+    for action in [Moderation::Mute, Moderation::Block, Moderation::Unblock] {
+        f.x.moderate("alice", action).await.unwrap();
+    }
+    assert_eq!(f.events(), ["mute", "block", "unblock"]);
     f.done().await;
 }

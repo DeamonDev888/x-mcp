@@ -13,7 +13,7 @@ use std::{
 use tokio::net::TcpListener;
 use x_mcp::{
     auth::SessionCookies,
-    browser::{Browser, Page, Sel, WaitUntil},
+    browser::{Browser, Origin, Page, Sel, WaitUntil},
     config::BrowserConfig,
 };
 
@@ -53,6 +53,8 @@ const DRAFT: &str = r#"<!doctype html><title>Draft</title>
   const root = document.querySelector('#root'), editor = document.querySelector('#editor');
   const lines = window.lines = [''];
   window.conflicts = 0;
+  // X's shortcuts: "n" opens a new post unless the target says it is editable.
+  addEventListener('keydown', e => { if (e.key === 'n' && !e.target.isContentEditable) e.preventDefault(); });
   const render = () => {
     editor.innerHTML = lines.map(l => l ? '<div><span></span></div>' : '<div><span><br></span></div>').join('');
     const spans = editor.querySelectorAll('span');
@@ -140,8 +142,19 @@ fn browser_idle_after(idle_timeout: Duration) -> Option<Browser> {
     start_browser(1, idle_timeout)
 }
 
+fn start_browser_with_memory(max_memory_mb: u64) -> Option<Browser> {
+    build_browser(1, Duration::ZERO, max_memory_mb)
+}
+
 fn start_browser(max_pages: usize, idle_timeout: Duration) -> Option<Browser> {
-    let default = concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/obscura/obscura.exe");
+    build_browser(max_pages, idle_timeout, 0)
+}
+
+fn build_browser(max_pages: usize, idle_timeout: Duration, max_memory_mb: u64) -> Option<Browser> {
+    let default = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/vendor/obscura-v0.3.0-stealth/obscura.exe"
+    );
     let obscura_path =
         std::env::var_os("OBSCURA_PATH").map_or_else(|| default.into(), PathBuf::from);
     if !obscura_path.is_file() {
@@ -153,6 +166,7 @@ fn start_browser(max_pages: usize, idle_timeout: Duration) -> Option<Browser> {
         proxy: None,
         max_pages,
         idle_timeout,
+        max_memory_mb,
         failure_dir: std::env::temp_dir(),
         allow_private_network: true,
     });
@@ -681,6 +695,39 @@ async fn an_unused_browser_is_stopped() {
     browser.close().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn status_counts_the_processes() {
+    let Some(browser) = browser(1) else { return };
+    browser.start().await.unwrap();
+    let pid = browser.pid().await.unwrap();
+    let status = browser.status().await;
+    let own = status.processes.iter().find(|p| p.pid == pid).unwrap();
+    assert_eq!(own.origin, Origin::Server);
+    assert!(own.memory_mb > 0 && !own.worker);
+    assert!(status.process_count >= 1 && status.total_memory_mb >= own.memory_mb);
+    browser.close().await;
+    let after = browser.status().await;
+    assert!(after.processes.iter().all(|p| p.pid != pid), "still listed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_above_twice_the_memory_limit_is_recycled() {
+    // Far below what Obscura needs, so that it is critical even under an open page.
+    let Some(browser) = start_browser_with_memory(1) else {
+        return;
+    };
+    let base = serve().await;
+    let page = open(&browser, &base).await;
+    let pid = browser.pid().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(6500)).await;
+    assert!(!browser.status().await.running, "still running");
+    assert!(!is_running(pid));
+    drop(page);
+    open(&browser, &base).await;
+    assert_ne!(browser.pid().await, Some(pid));
+    browser.close().await;
+}
+
 #[tokio::test]
 async fn missing_executable_is_explained() {
     let browser = Browser::new(BrowserConfig {
@@ -688,6 +735,7 @@ async fn missing_executable_is_explained() {
         proxy: None,
         max_pages: 1,
         idle_timeout: Duration::ZERO,
+        max_memory_mb: 0,
         failure_dir: std::env::temp_dir(),
         allow_private_network: false,
     });

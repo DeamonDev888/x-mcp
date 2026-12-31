@@ -9,6 +9,11 @@ async function (char) {
   const focused = document.activeElement;
   const editor = focused && focused.closest('[contenteditable]:not([contenteditable="false"])');
   if (!editor) throw new Error('the focused element is not editable');
+  // Page shortcuts skip editable targets by asking `isContentEditable`, which Obscura does not
+  // implement: without it X takes "n" for "new post" and the letter is lost.
+  if (!focused.isContentEditable) {
+    Object.defineProperty(focused, 'isContentEditable', { configurable: true, value: true });
+  }
   const enter = char === '\n';
   const code = char.codePointAt(0);
   const init = { bubbles: true, cancelable: true, composed: true };

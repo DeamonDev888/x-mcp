@@ -5,7 +5,9 @@ le navigateur sans interface [Obscura](https://github.com/h4ckf0r0day/obscura). 
 servi par la bibliothèque `litemcp`.
 
 > Automatiser X peut enfreindre ses conditions d'utilisation et mener à une restriction du compte.
-> Ce serveur n'utilise aucune technique de dissimulation. Les publications sont réelles et immédiates.
+> Obscura est toujours lancé avec `--stealth`, par défaut et sans réglage pour le retirer. Son effet
+> dépend de la façon dont Obscura est compilé : voir [docs/STEALTH.md](docs/STEALTH.md).
+> Les publications sont réelles et immédiates.
 
 ## Décision : pas d'API officielle
 
@@ -17,9 +19,8 @@ Il faut :
 
 - Rust 1.89 ou plus récent (`litemcp` 0.13.0 est résolu automatiquement depuis crates.io) ;
 - ou installez directement avec `cargo install litemcp-x`, ou téléchargez le binaire Windows / Linux / macOS depuis les *Releases* GitHub ;
-- Obscura v0.3.0 : téléchargez `obscura-x86_64-windows.zip` depuis les
-  [versions publiées](https://github.com/h4ckf0r0day/obscura/releases) et extrayez-le dans
-  `vendor/obscura/` ;
+- Obscura : rien à installer. C'est une dépendance que le serveur télécharge lui-même au premier
+  besoin (voir plus bas) ;
 - Chrome ou Edge, seulement pour la fenêtre de connexion ;
 - PostgreSQL avec pgvector, facultatif, pour enregistrer les tweets.
 
@@ -107,6 +108,14 @@ dans `.env.example`.
 | `delete_x_list` | `list_id` |
 | `add_user_to_x_list` | `username`, `list_identifier` |
 | `bulk_add_users_to_x_list` | `usernames` (20 au maximum), `list_identifier` |
+| `list_x_list_members` | `list_id`, `limit?` (20) |
+| `remove_user_from_x_list` | `username`, `list_identifier` |
+| `update_x_list` | `list_id`, `name?`, `description?`, `private?` |
+| `get_x_account_info` | `username?` (le compte connecté) |
+| `list_x_following`, `list_x_followers` | `username?`, `limit?` (20) |
+| `update_x_profile` | `name?`, `bio?`, `location?`, `website?` |
+| `mute_x_user`, `unmute_x_user` | `username` |
+| `block_x_user`, `unblock_x_user` | `username` |
 | `post_x_tweet` | `content`, `media_path?` |
 | `reply_to_x_tweet`, `quote_x_tweet` | `tweet_id`, `content` |
 | `delete_x_tweet` | `tweet_id` |
@@ -114,18 +123,33 @@ dans `.env.example`.
 | `retweet_x_tweet`, `unretweet_x_tweet` | `tweet_id` |
 | `follow_x_user`, `unfollow_x_user` | `username` |
 
-X est trop lourd pour l'Obscura 0.3.0 publié : la rédaction s'y fige. Ce serveur a été essayé avec la
-version de développement (commit `d7f03a4`) compilée **sans** `--features render` :
+Si Obscura manque, le serveur télécharge la version officielle v0.3.0 (archive `no-render-stealth`,
+environ 50 Mo) depuis les [versions publiées](https://github.com/h4ckf0r0day/obscura/releases),
+vérifie sa somme de contrôle SHA-256 et l'installe dans `vendor/obscura-v0.3.0-stealth/`. Le premier
+appel prend donc plus longtemps. `OBSCURA_PATH` désigne un autre binaire, qui n'est alors jamais
+téléchargé ni remplacé.
 
-```
-cargo build --release -p obscura-cli --bins
-```
-
-Copiez `obscura` et `obscura-worker` dans `vendor/obscura/`. Sans ce moteur de rendu, une publication
-échouée laisse le texte de la page au lieu d'une capture d'écran.
+Avec Obscura 0.3.0, la rédaction de X peut se figer : la publication est alors signalée en échec.
+Sans moteur de rendu, un échec de publication laisse le texte de la page au lieu d'une capture d'écran.
 
 Obscura démarre au premier besoin et s'arrête après 5 minutes sans usage
 (`X_BROWSER_IDLE_TIMEOUT_SECS`). `x_browser_control` permet de le redémarrer s'il ne répond plus.
+
+### Mémoire et processus orphelins
+
+Au-delà de `X_BROWSER_MAX_MEMORY_MB` (1024 Mo par défaut, 0 : pas de limite), Obscura est recyclé dès
+qu'aucune page n'est ouverte ; au double de cette valeur, il l'est aussitôt, et l'appel en cours
+échoue. La mémoire est mesurée toutes les 5 secondes et avant d'ouvrir une page.
+
+Sous Windows, Obscura et ses workers meurent avec le serveur, même s'il plante. Ailleurs, un plantage
+peut laisser un processus : chaque serveur note ceux qu'il lance (dossier temporaire
+`x-mcp-browsers`) et arrête, à son démarrage et avant de lancer Obscura, ceux dont le serveur a
+disparu. Un Obscura lancé par un autre programme ou par un x-mcp encore actif n'est jamais touché.
+
+`x_scrape_status` et `x://status` donnent, sous `browser`, le nombre de processus Obscura
+(`process_count`), leur mémoire (`total_memory_mb`, et `processes` avec PID et mémoire de chacun),
+et les orphelins (`orphan_count`). `origin` vaut `server` (ce serveur), `other_server`, `orphan` ou
+`external`.
 
 ### Bridge IN : réveiller un agent
 

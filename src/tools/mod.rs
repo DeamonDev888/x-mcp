@@ -1,4 +1,5 @@
 //! MCP tools: shared state and registration. One module per domain.
+mod account;
 mod auth;
 mod interactions;
 mod lists;
@@ -25,7 +26,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-pub const EXPECTED_TOOL_COUNT: usize = 26;
+pub const EXPECTED_TOOL_COUNT: usize = 37;
 pub const STATUS_URI: &str = "x://status";
 
 /// An unreachable database must not hold up a call.
@@ -116,6 +117,7 @@ pub fn register_all(builder: ServerBuilder, state: Arc<XTools>, runtime: Handle)
         auth::register,
         scrape::register,
         lists::register,
+        account::register,
         posts::register,
         interactions::register,
     ] {

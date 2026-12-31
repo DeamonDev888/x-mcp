@@ -80,6 +80,24 @@ fn is_duplicate(toast: &str) -> bool {
         .any(|s| toast.contains(s))
 }
 
+/// X answering a creation with an empty result: accepted, and nothing created.
+fn created_nothing(response: &ResponseBody) -> bool {
+    serde_json::from_str::<Value>(&response.body).is_ok_and(|body| {
+        body.pointer("/data/create_tweet/tweet_results")
+            .and_then(Value::as_object)
+            .is_some_and(serde_json::Map::is_empty)
+    })
+}
+
+/// Id of the post X says it created.
+fn created_id(responses: &[ResponseBody]) -> Option<String> {
+    responses.iter().find_map(|r| {
+        let body: Value = serde_json::from_str(&r.body).ok()?;
+        let id = body.pointer("/data/create_tweet/tweet_results/result/rest_id")?;
+        valid_id(id.as_str()?).ok().map(str::to_owned)
+    })
+}
+
 fn status_id(url: &str) -> Option<&str> {
     valid_id(url.split("/status/").nth(1)?).ok()
 }
@@ -242,18 +260,48 @@ impl XScraper {
         self.before_submit().await?;
 
         // From here on the post may exist: no `?` until the outcome is known.
-        let clicked = button.click().await;
-        let deadline = Instant::now() + self.toast_timeout;
-        while clicked.is_ok() && Instant::now() < deadline {
-            if let Ok(Some(toast)) = self.toast().await {
-                if is_duplicate(&toast.text) {
-                    bail!("non publié : X signale un doublon (« {} »)", toast.text);
+        let mut clicked = Ok(());
+        let mut shown = None;
+        let responses = self
+            .page
+            .capture_responses(&["/CreateTweet"], async {
+                // A plain click: X's overlay can catch a click aimed at the button's position.
+                clicked = button
+                    .call::<()>("el => { el.click(); }", Value::Null)
+                    .await;
+                let deadline = Instant::now() + self.toast_timeout;
+                while clicked.is_ok() && Instant::now() < deadline {
+                    if let Ok(Some(toast)) = self.toast().await
+                        && (is_duplicate(&toast.text) || toast.post.is_some())
+                    {
+                        shown = Some(toast);
+                        break;
+                    }
+                    tokio::time::sleep(POLL).await;
                 }
-                if let Some(path) = toast.post {
-                    return Ok(format!("{}{path}", self.base));
-                }
+                Ok(())
+            })
+            .await
+            .unwrap_or_default();
+        if let Some(toast) = shown {
+            if is_duplicate(&toast.text) {
+                bail!("non publié : X signale un doublon (« {} »)", toast.text);
             }
-            tokio::time::sleep(POLL).await;
+            if let Some(path) = toast.post {
+                return Ok(format!("{}{path}", self.base));
+            }
+        }
+        if let Some(id) = created_id(&responses) {
+            return Ok(format!("{}/i/web/status/{id}", self.base));
+        }
+        if responses.iter().any(created_nothing) {
+            bail!(
+                "X a reçu la demande mais n'a créé aucun post (refus silencieux de ce \
+                 navigateur), rien n'a été publié"
+            );
+        }
+        if let Some(why) = api_refusal(&responses) {
+            bail!("X refuse la publication à ce navigateur, rien n'a été publié : {why}");
         }
         let mut details = String::new();
         if let Err(e) = clicked {
@@ -370,6 +418,20 @@ impl XScraper {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_creation_result_means_nothing_was_posted() {
+        let answer = |body: &str| ResponseBody {
+            url: String::new(),
+            body: body.into(),
+        };
+        let empty = answer(r#"{"data":{"create_tweet":{"tweet_results":{}}}}"#);
+        let done =
+            answer(r#"{"data":{"create_tweet":{"tweet_results":{"result":{"rest_id":"7"}}}}}"#);
+        assert!(created_nothing(&empty) && !created_nothing(&done));
+        assert_eq!(created_id(&[empty]), None);
+        assert_eq!(created_id(&[done]).as_deref(), Some("7"));
+    }
 
     #[test]
     fn short_text_is_untouched() {

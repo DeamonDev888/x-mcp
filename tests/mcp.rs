@@ -279,6 +279,45 @@ fn the_catalogue_matches_the_typescript_server() {
         ("x_auth_status", vec!["verify=false:boolean"]),
         ("x_auth_login", vec![]),
         ("x_auth_logout", vec![]),
+        (
+            "list_x_list_members",
+            vec!["limit=20:number", "list_id:string"],
+        ),
+        (
+            "remove_user_from_x_list",
+            vec!["list_identifier:string", "username:string"],
+        ),
+        (
+            "update_x_list",
+            vec![
+                "description?:string",
+                "list_id:string",
+                "name?:string",
+                "private?:boolean",
+            ],
+        ),
+        ("get_x_account_info", vec!["username?:string"]),
+        (
+            "list_x_following",
+            vec!["limit=20:number", "username?:string"],
+        ),
+        (
+            "list_x_followers",
+            vec!["limit=20:number", "username?:string"],
+        ),
+        (
+            "update_x_profile",
+            vec![
+                "bio?:string",
+                "location?:string",
+                "name?:string",
+                "website?:string",
+            ],
+        ),
+        ("mute_x_user", vec!["username:string"]),
+        ("unmute_x_user", vec!["username:string"]),
+        ("block_x_user", vec!["username:string"]),
+        ("unblock_x_user", vec!["username:string"]),
     ])
     .into_iter()
     .map(|(name, parameters)| {
@@ -313,7 +352,11 @@ fn annotations_tell_reads_from_writes() {
     assert_eq!(
         with("readOnlyHint"),
         [
+            "get_x_account_info",
             "list_user_lists",
+            "list_x_followers",
+            "list_x_following",
+            "list_x_list_members",
             "scrape_x_home",
             "scrape_x_list",
             "scrape_x_notifications",
@@ -326,7 +369,12 @@ fn annotations_tell_reads_from_writes() {
     );
     assert_eq!(
         with("destructiveHint"),
-        ["delete_x_list", "delete_x_tweet", "x_auth_logout"]
+        [
+            "block_x_user",
+            "delete_x_list",
+            "delete_x_tweet",
+            "x_auth_logout"
+        ]
     );
 }
 

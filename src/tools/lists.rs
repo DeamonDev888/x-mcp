@@ -1,6 +1,8 @@
 //! Tools that manage the account's lists.
 use super::{
-    Registrar, XTools, adds, read_only,
+    Registrar, XTools,
+    account::listing,
+    adds, read_only,
     run::{Access, failure, now, success},
     scrape::SCRAPE_TIMEOUT,
     validate,
@@ -39,6 +41,20 @@ struct DeleteParams {
 struct AddParams {
     username: String,
     list_identifier: String,
+}
+
+#[derive(Deserialize)]
+struct MembersParams {
+    list_id: String,
+    limit: f64,
+}
+
+#[derive(Deserialize)]
+struct UpdateParams {
+    list_id: String,
+    name: Option<String>,
+    description: Option<String>,
+    private: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -106,6 +122,54 @@ pub fn register(registrar: Registrar) -> Registrar {
             XTools::add_user_to_x_list,
         )
         .tool(
+            "list_x_list_members",
+            read_only("Membres d'une liste"),
+            "Comptes membres d'une liste X.",
+            zod::object()
+                .field(
+                    "list_id",
+                    describe("ID numérique de la liste", zod::string()),
+                )
+                .opt(
+                    "limit",
+                    describe("Nombre de comptes, 100 au maximum", zod::number()).default(20),
+                ),
+            XTools::list_x_list_members,
+        )
+        .tool(
+            "remove_user_from_x_list",
+            adds("Retirer d'une liste", true),
+            "Retire un utilisateur d'une liste X du compte.",
+            zod::object()
+                .field(
+                    "username",
+                    describe("Utilisateur à retirer (sans @)", zod::string()),
+                )
+                .field("list_identifier", list()),
+            XTools::remove_user_from_x_list,
+        )
+        .tool(
+            "update_x_list",
+            adds("Modifier une liste", true),
+            "Change le nom, la description ou la confidentialité d'une de vos listes. Seuls les \
+             champs donnés changent.",
+            zod::object()
+                .field(
+                    "list_id",
+                    describe("ID numérique de la liste", zod::string()),
+                )
+                .opt("name", describe("Nouveau nom", zod::string()))
+                .opt(
+                    "description",
+                    describe("Nouvelle description", zod::string()),
+                )
+                .opt(
+                    "private",
+                    describe("Liste privée ou publique", zod::boolean()),
+                ),
+            XTools::update_x_list,
+        )
+        .tool(
             "bulk_add_users_to_x_list",
             adds("Ajouter plusieurs comptes à une liste", true),
             "Ajoute plusieurs utilisateurs à une liste X, 20 au maximum par appel (au-delà, X \
@@ -167,6 +231,54 @@ impl XTools {
             }))
         };
         self.respond("add_user_to_x_list", result.await)
+    }
+
+    async fn list_x_list_members(
+        &self,
+        p: MembersParams,
+        ct: &CancellationToken,
+    ) -> CallToolResult {
+        let result = async {
+            let id = validate::id("list_id", &p.list_id)?;
+            let limit = validate::limit(p.limit);
+            let read = async |x: &XScraper| x.list_members(id, limit).await;
+            let users = self.on_x(Access::Read, SCRAPE_TIMEOUT, ct, read).await?;
+            Ok(listing(&users))
+        };
+        self.respond("list_x_list_members", result.await)
+    }
+
+    async fn remove_user_from_x_list(
+        &self,
+        p: AddParams,
+        ct: &CancellationToken,
+    ) -> CallToolResult {
+        let result = async {
+            let username = validate::username(&p.username)?;
+            let list = validate::text("list_identifier", &p.list_identifier)?;
+            self.write(ct, async |x| x.remove_user_from_list(username, list).await)
+                .await?;
+            Ok(json!({
+                "success": true,
+                "username": username,
+                "list_identifier": list,
+                "timestamp": now(),
+            }))
+        };
+        self.respond("remove_user_from_x_list", result.await)
+    }
+
+    async fn update_x_list(&self, p: UpdateParams, ct: &CancellationToken) -> CallToolResult {
+        let result = async {
+            let id = validate::id("list_id", &p.list_id)?;
+            let update = async |x: &XScraper| {
+                x.update_list(id, p.name.as_deref(), p.description.as_deref(), p.private)
+                    .await
+            };
+            self.write(ct, update).await?;
+            Ok(done("update_list", "list_id", id))
+        };
+        self.respond("update_x_list", result.await)
     }
 
     async fn bulk_add_users_to_x_list(

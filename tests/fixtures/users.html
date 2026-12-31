@@ -1,0 +1,6 @@
+<h1>Accounts</h1>
+<script>
+const op = location.pathname.endsWith('/members') ? 'ListMembers'
+  : location.pathname.endsWith('/following') ? 'Following' : 'Followers';
+fetch('/i/api/graphql/q/' + op);
+</script>

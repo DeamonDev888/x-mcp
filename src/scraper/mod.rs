@@ -4,15 +4,17 @@
 //! caller may repeat the operation after recovering the session. Hence two kinds of waits:
 //! `expect` reports session problems as `AuthError` and belongs before a submission;
 //! after one, only `poll` and `unconfirmed` may be used.
+mod account;
 mod interactions;
 mod js;
 mod lists;
 mod posts;
 pub(crate) use posts::split_content;
 mod read;
+pub use account::{Moderation, ProfileUpdate};
 
 use crate::auth::{AuthError, AuthState};
-use crate::browser::{Element, Page, Sel, WaitUntil};
+use crate::browser::{Element, Page, ResponseBody, Sel, WaitUntil};
 use crate::types::*;
 use anyhow::{Context, Result, anyhow, bail};
 use rand::Rng;
@@ -511,6 +513,17 @@ impl XScraper {
         }
         Ok(None)
     }
+}
+
+/// X's own words when its API refused a change.
+fn api_refusal(responses: &[ResponseBody]) -> Option<String> {
+    responses
+        .iter()
+        .filter_map(|r| serde_json::from_str::<Value>(&r.body).ok())
+        .find_map(|body| {
+            let message = body.pointer("/errors/0/message")?.as_str()?;
+            Some(message.to_owned())
+        })
 }
 
 async fn first_in(scope: &Element, css: &str) -> Result<Option<Element>> {

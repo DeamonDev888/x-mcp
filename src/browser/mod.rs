@@ -2,16 +2,20 @@
 //!
 //! `Browser` starts `obscura serve` lazily, restarts it if it dies, and caps open pages.
 pub(crate) mod cdp;
+pub(crate) mod download;
 mod page;
 pub(crate) mod process;
+mod zombies;
 
 pub use page::{Element, Page, ResponseBody, Sel, WaitUntil};
+pub use zombies::{Origin, ProcessInfo};
 
 use crate::{auth::SessionCookies, config::BrowserConfig};
 use anyhow::Result;
 use cdp::Cdp;
 use process::Process;
 use std::{
+    path::Path,
     sync::{Arc, Mutex as StdMutex, PoisonError},
     time::{Duration, Instant},
 };
@@ -19,6 +23,32 @@ use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 
 /// How often an unused browser is looked for.
 const REAP_EVERY: Duration = Duration::from_secs(15);
+/// How often the memory of the browser is measured.
+const MEASURE_EVERY: Duration = Duration::from_secs(5);
+/// Past this many times the limit, the browser is recycled even under open pages.
+const CRITICAL_FACTOR: u64 = 2;
+
+/// Why a browser using `memory` bytes must be recycled now, if it must. Open pages are only cut
+/// when the memory is critical. A `limit_mb` of zero means no limit.
+fn over_memory(memory: u64, limit_mb: u64, pages_in_use: usize) -> bool {
+    let limit = limit_mb.saturating_mul(1 << 20);
+    limit != 0
+        && (memory >= limit.saturating_mul(CRITICAL_FACTOR)
+            || (memory > limit && pages_in_use == 0))
+}
+
+async fn tree_memory(pid: u32, exe: &Path) -> u64 {
+    let exe = exe.to_owned();
+    tokio::task::spawn_blocking(move || zombies::tree_memory(pid, &exe))
+        .await
+        .unwrap_or(0)
+}
+
+async fn sweep(exe: &Path) {
+    let exe = exe.to_owned();
+    let _ =
+        tokio::task::spawn_blocking(move || zombies::sweep(&zombies::registry_dir(), &exe)).await;
+}
 
 /// One of the `max_pages` places. Freeing it restarts the idle countdown.
 pub(crate) struct Slot {
@@ -46,6 +76,14 @@ pub struct BrowserStatus {
     pub idle_seconds: u64,
     /// 0: never stopped for being idle.
     pub idle_timeout_seconds: u64,
+    /// The browser is recycled above this; 0: no limit.
+    pub memory_limit_mb: u64,
+    /// Every Obscura process of the machine, whoever started it.
+    pub process_count: usize,
+    pub total_memory_mb: u64,
+    /// Left behind by an x-mcp that is gone; killed before the next browser start.
+    pub orphan_count: usize,
+    pub processes: Vec<ProcessInfo>,
 }
 
 pub struct Browser {
@@ -57,8 +95,11 @@ pub struct Browser {
 }
 
 impl Browser {
-    /// Does not start the process; the first `new_page` does.
+    /// Does not start the process; the first `new_page` does. Clears, in the background, what a
+    /// crashed server may have left running.
     pub fn new(config: BrowserConfig) -> Self {
+        let exe = config.obscura_path.clone();
+        std::thread::spawn(move || zombies::sweep(&zombies::registry_dir(), &exe));
         let slots = Arc::new(Semaphore::new(config.max_pages.max(1)));
         Self {
             config,
@@ -84,17 +125,30 @@ impl Browser {
         };
         // One connection per page: Obscura runs connections in parallel, but
         // serialises the JavaScript of pages that share one.
-        let cdp = self.connect().await?;
+        let cdp = self.connect(1).await?;
         Page::open(cdp, slot, session, self.cookie_domain.clone()).await
     }
 
-    async fn connect(&self) -> Result<Cdp> {
+    /// `own_slots`: how many of the slots in use are the caller's.
+    async fn connect(&self, own_slots: usize) -> Result<Cdp> {
         let mut guard = self.process.lock().await;
         if let Some(process) = guard.as_mut()
             && !process.is_alive()
         {
             tracing::warn!("Obscura died, restarting it");
             *guard = None;
+        }
+        // Between two pages is the time to recycle a browser that grew too large: the watcher
+        // alone could miss the gap between back to back calls.
+        let limit = self.config.max_memory_mb;
+        if limit != 0
+            && self.pages_in_use() <= own_slots
+            && let Some(pid) = guard.as_ref().and_then(Process::pid)
+            && over_memory(tree_memory(pid, &self.config.obscura_path).await, limit, 0)
+            && let Some(large) = guard.take()
+        {
+            tracing::info!("Obscura recycled: above {limit} MB");
+            large.kill().await;
         }
         if let Some(process) = guard.as_ref() {
             match Cdp::connect(&process.url, Some(&process.token)).await {
@@ -107,8 +161,9 @@ impl Browser {
                 }
             }
         }
+        sweep(&self.config.obscura_path).await;
         let process = guard.insert(Process::start(&self.config).await?);
-        self.stop_when_idle(process.pid());
+        self.watch(process.pid());
         Cdp::connect(&process.url, Some(&process.token)).await
     }
 
@@ -118,13 +173,18 @@ impl Browser {
             .last_used
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Instant::now();
-        self.connect().await.map(drop)
+        self.connect(0).await.map(drop)
     }
 
     pub async fn status(&self) -> BrowserStatus {
         let pid = self.pid().await;
         let max_pages = self.config.max_pages.max(1);
-        let pages_in_use = max_pages - self.slots.available_permits();
+        let pages_in_use = self.pages_in_use();
+        let exe = self.config.obscura_path.clone();
+        let processes =
+            tokio::task::spawn_blocking(move || zombies::scan(&zombies::registry_dir(), &exe))
+                .await
+                .unwrap_or_default();
         let idle = self
             .last_used
             .lock()
@@ -141,24 +201,45 @@ impl Browser {
                 0
             },
             idle_timeout_seconds: self.config.idle_timeout.as_secs(),
+            memory_limit_mb: self.config.max_memory_mb,
+            process_count: processes.len(),
+            total_memory_mb: processes.iter().map(|p| p.memory_mb).sum(),
+            orphan_count: processes
+                .iter()
+                .filter(|p| p.origin == Origin::Orphan)
+                .count(),
+            processes,
         }
     }
 
-    /// Watches the process `pid` and stops it once no page was open for `idle_timeout`. This also
-    /// ends what a frozen page may still be computing.
-    fn stop_when_idle(&self, pid: Option<u32>) {
+    fn pages_in_use(&self) -> usize {
+        self.config.max_pages.max(1) - self.slots.available_permits()
+    }
+
+    /// Watches the process `pid`: stops it once no page was open for `idle_timeout` (which also
+    /// ends what a frozen page may still be computing), or when it uses too much memory.
+    fn watch(&self, pid: Option<u32>) {
         let timeout = self.config.idle_timeout;
-        if timeout.is_zero() {
-            return;
-        }
+        let limit = self.config.max_memory_mb;
+        let every = match (timeout.is_zero(), limit) {
+            (true, 0) => return,
+            (true, _) => MEASURE_EVERY,
+            (false, 0) => REAP_EVERY.min(timeout),
+            (false, _) => MEASURE_EVERY.min(timeout),
+        };
         let process = Arc::downgrade(&self.process);
         let (slots, last_used) = (self.slots.clone(), self.last_used.clone());
         let max_pages = self.config.max_pages.max(1);
+        let exe = self.config.obscura_path.clone();
         tokio::spawn(async move {
             loop {
-                tokio::time::sleep(REAP_EVERY.min(timeout)).await;
+                tokio::time::sleep(every).await;
                 let Some(process) = process.upgrade() else {
                     return;
+                };
+                let memory = match pid {
+                    Some(pid) if limit != 0 => tree_memory(pid, &exe).await,
+                    _ => 0,
                 };
                 let mut guard = process.lock().await;
                 if guard.as_ref().and_then(Process::pid) != pid {
@@ -169,11 +250,21 @@ impl Browser {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .elapsed();
-                if slots.available_permits() == max_pages && idle >= timeout {
-                    if let Some(unused) = guard.take() {
+                let pages = max_pages - slots.available_permits();
+                let unused = !timeout.is_zero() && pages == 0 && idle >= timeout;
+                let too_large = over_memory(memory, limit, pages);
+                if (unused || too_large)
+                    && let Some(ended) = guard.take()
+                {
+                    if too_large {
+                        tracing::warn!(
+                            "Obscura recycled: {} MB used, limit {limit} MB, {pages} page(s) open",
+                            memory >> 20
+                        );
+                    } else {
                         tracing::info!("Obscura stopped after {} s without use", idle.as_secs());
-                        unused.kill().await;
                     }
+                    ended.kill().await;
                     return;
                 }
             }
@@ -190,5 +281,21 @@ impl Browser {
         if let Some(process) = self.process.lock().await.take() {
             process.kill().await;
         }
+        sweep(&self.config.obscura_path).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::over_memory;
+
+    #[test]
+    fn open_pages_are_cut_only_when_memory_is_critical() {
+        const MB: u64 = 1 << 20;
+        assert!(!over_memory(100 * MB, 100, 0));
+        assert!(over_memory(101 * MB, 100, 0));
+        assert!(!over_memory(199 * MB, 100, 1), "a page was cut too early");
+        assert!(over_memory(200 * MB, 100, 1));
+        assert!(!over_memory(u64::MAX, 0, 0), "0 means no limit");
     }
 }

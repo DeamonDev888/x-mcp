@@ -1,0 +1,14 @@
+<div id="form">
+  <input name="displayName"><textarea name="description"></textarea>
+  <input name="location"><input name="url">
+  <button data-testid="Profile_Save_Button" id="save">Save</button>
+</div>
+<script>
+// X fills the form once the account has loaded.
+setTimeout(() => { form.querySelector('[name=displayName]').value = 'Old Name'; }, 300);
+save.onclick = async () => {
+  const q = (name) => form.querySelector(`[name=${name}]`).value;
+  await hit(`profile-${q('displayName')}-${q('description')}`);
+  if (scenario !== 'ignored') form.remove();
+};
+</script>

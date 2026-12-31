@@ -453,7 +453,15 @@ fn config_defaults() {
         ("localhost", 3142, "/mcp"),
     );
     assert!(config.http.bearer_token.is_none());
-    assert_eq!(config.browser.obscura_path, Path::new("obscura"));
+    // The official release, downloaded on first use.
+    let managed = config.browser.obscura_path;
+    assert!(
+        managed
+            .parent()
+            .unwrap()
+            .ends_with("vendor/obscura-v0.3.0-stealth"),
+        "{managed:?}"
+    );
     assert_eq!(config.browser.max_pages, 3);
     assert!(!config.browser.allow_private_network);
     assert_eq!(config.auth.session_file, root.join("session.dat"));

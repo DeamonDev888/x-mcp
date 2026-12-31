@@ -1,4 +1,5 @@
 //! Lifecycle of the `obscura serve` child process.
+use super::zombies;
 use crate::config::BrowserConfig;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -11,6 +12,11 @@ use tokio::{
 
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How Obscura is always started. `--stealth` is the default and is mandatory: no setting,
+/// variable or flag of this server turns it off. Keep it here. What it does depends on how
+/// Obscura was built: without its `stealth` feature, only tracker blocking (docs/STEALTH.md).
+const SERVE_ARGS: [&str; 5] = ["serve", "--stealth", "--port", "0", "--ready-file"];
+
 pub struct Process {
     child: Child,
     pub url: String,
@@ -18,6 +24,8 @@ pub struct Process {
     pub token: String,
     #[cfg(windows)]
     _job: Option<job::Job>,
+    /// Dropped last: the process is recorded as ours for as long as it may live.
+    _claim: Option<zombies::Claim>,
 }
 
 /// Written by Obscura once it accepts connections.
@@ -30,6 +38,7 @@ struct Ready {
 impl Process {
     pub async fn start(config: &BrowserConfig) -> Result<Self> {
         let exe = &config.obscura_path;
+        super::download::ensure(exe).await?;
         if !exe.is_file() {
             bail!(
                 "Obscura not found at {}: set OBSCURA_PATH to obscura.exe",
@@ -47,7 +56,8 @@ impl Process {
 
         let mut command = Command::new(exe);
         command
-            .args(["serve", "--port", "0", "--ready-file"])
+            // Stealth mode included, see `SERVE_ARGS`.
+            .args(SERVE_ARGS)
             .arg(&ready_file)
             // Required by DOM.setFileInputFiles. Web pages still cannot reach file:// URLs.
             .arg("--allow-file-access")
@@ -81,6 +91,9 @@ impl Process {
                 .inspect_err(|e| tracing::warn!("no job object, Obscura may outlive a crash: {e}"))
                 .ok()
         });
+        let claim = child
+            .id()
+            .and_then(|pid| zombies::claim(&zombies::registry_dir(), pid));
         forward_log(child.stdout.take());
         forward_log(child.stderr.take());
 
@@ -94,6 +107,7 @@ impl Process {
             token,
             #[cfg(windows)]
             _job: job,
+            _claim: claim,
         })
     }
 

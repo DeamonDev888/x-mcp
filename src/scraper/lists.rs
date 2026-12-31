@@ -103,7 +103,7 @@ impl XScraper {
         Ok(lists)
     }
 
-    async fn signed_in_handle(&self) -> Result<String> {
+    pub(super) async fn signed_in_handle(&self) -> Result<String> {
         let handle = self
             .poll(secs(10), || async { Ok(self.state().await?.handle) })
             .await?
@@ -285,7 +285,99 @@ impl XScraper {
         let user = valid_username(username)?;
         self.require_session().await?;
         let name = self.list_name(list).await?;
-        self.add_to_named_list(user, &name).await
+        self.set_membership(user, &name, true).await
+    }
+
+    pub async fn remove_user_from_list(&self, username: &str, list: &str) -> Result<()> {
+        let user = valid_username(username)?;
+        self.require_session().await?;
+        let name = self.list_name(list).await?;
+        self.set_membership(user, &name, false).await
+    }
+
+    /// Changes what is given of one of our lists, through its edit dialog.
+    pub async fn update_list(
+        &self,
+        list_id: &str,
+        name: Option<&str>,
+        description: Option<&str>,
+        private: Option<bool>,
+    ) -> Result<()> {
+        let id = valid_id(list_id)?;
+        let name = name.map(str::trim);
+        if name.is_none() && description.is_none() && private.is_none() {
+            bail!("aucun champ de la liste à modifier");
+        }
+        if name.is_some_and(|n| n.is_empty() || n.chars().count() > 25) {
+            bail!("le nom d'une liste doit faire de 1 à 25 caractères");
+        }
+        if description.is_some_and(|d| d.chars().count() > 100) {
+            bail!("la description d'une liste est limitée à 100 caractères");
+        }
+        self.require_session().await?;
+        self.goto(&format!("/i/lists/{id}")).await?;
+        let edit = [Sel::css(format!(r#"a[href="/i/lists/{id}/info"]"#))];
+        self.expect_first("bouton Modifier la liste (la vôtre ?)", secs(30), &edit)
+            .await?
+            .click()
+            .await?;
+        let field = [Sel::css(r#"input[name="name"]"#)];
+        let field = self
+            .expect_first("formulaire de la liste", secs(30), &field)
+            .await?;
+        // Let the current values arrive before changing any.
+        self.pause(2000, 3000).await;
+        for (css, value) in [
+            (r#"input[name="name"]"#, name),
+            (r#"textarea[name="description"]"#, description),
+        ] {
+            let Some(value) = value else { continue };
+            let target = self.page.find(css).await?;
+            let target = target.context("champ de la liste introuvable, rien n'a été modifié")?;
+            target.fill(value).await?;
+            self.pause(300, 600).await;
+            if target.call::<String>("el => el.value", Value::Null).await? != value {
+                bail!("le champ n'a pas pris la valeur, rien n'a été modifié");
+            }
+        }
+        drop(field);
+        if let Some(private) = private {
+            let toggle = self
+                .page
+                .find(r#"input[type="checkbox"]"#)
+                .await?
+                .context("case « privée » introuvable, rien n'a été modifié")?;
+            if is_ticked(&toggle).await? != private {
+                toggle.click().await?;
+                self.pause(300, 600).await;
+                if is_ticked(&toggle).await? != private {
+                    bail!("impossible de changer la confidentialité, rien n'a été modifié");
+                }
+            }
+        }
+        let done = self
+            .labelled_button(&self.body().await?, &["Done", "Terminé", "OK"])
+            .await?
+            .context("bouton de validation introuvable, rien n'a été modifié")?;
+        let action = format!("modification de la liste {id}");
+        let responses = self
+            .page
+            .capture_responses(&["/UpdateList"], self.submit(&done, &action))
+            .await?;
+        if let Some(why) = api_refusal(&responses) {
+            bail!("{action} refusée par X : {why}");
+        }
+        if !responses.is_empty() {
+            return Ok(());
+        }
+        let closed = || async {
+            let open = self.page.find(r#"input[name="name"]"#).await?.is_some();
+            Ok((!open).then_some(()))
+        };
+        match self.poll(secs(15), closed).await {
+            Ok(Some(())) => Ok(()),
+            _ => Err(self.unconfirmed(&action).await),
+        }
     }
 
     /// Adds users one by one. One failure does not stop the batch; X limiting requests or
@@ -299,7 +391,7 @@ impl XScraper {
                 self.pause(2000, 4000).await;
             }
             let added = async {
-                self.add_to_named_list(valid_username(username)?, &name)
+                self.set_membership(valid_username(username)?, &name, true)
                     .await
             };
             let Err(error) = added.await else {
@@ -377,7 +469,7 @@ impl XScraper {
         Ok(())
     }
 
-    async fn add_to_named_list(&self, user: &str, list: &str) -> Result<()> {
+    async fn set_membership(&self, user: &str, list: &str, member: bool) -> Result<()> {
         // X often opens the picker without any list; nothing is submitted yet, so start over.
         let mut attempts = 1;
         while let Err(e) = self.open_list_picker(user).await {
@@ -394,13 +486,32 @@ impl XScraper {
         let Some(checkbox) = self.list_checkbox(list).await? else {
             bail!("liste « {list} » absente du choix proposé par X");
         };
-        if is_ticked(&checkbox).await? {
+        if is_ticked(&checkbox).await? == member {
             return Ok(());
         }
         // Without a Save button, ticking the box is what submits the change.
-        let action = format!("ajout de @{user} à « {list} »");
-        self.submit(&checkbox, &action).await?;
-        if self.finish_adding(&checkbox).await.unwrap_or(false) {
+        let action = if member {
+            format!("ajout de @{user} à « {list} »")
+        } else {
+            format!("retrait de @{user} de « {list} »")
+        };
+        let mut shown = false;
+        let responses = self
+            .page
+            .capture_responses(&["/ListAddMember", "/ListRemoveMember"], async {
+                self.submit(&checkbox, &action).await?;
+                shown = self
+                    .finish_membership(&checkbox, member)
+                    .await
+                    .unwrap_or(false);
+                Ok(())
+            })
+            .await?;
+        if let Some(why) = api_refusal(&responses) {
+            bail!("{action} refusé par X : {why}");
+        }
+        // X's answer to the change is the proof; the dialog alone when none was seen.
+        if !responses.is_empty() || shown {
             return Ok(());
         }
         Err(self.unconfirmed(&action).await)
@@ -408,7 +519,7 @@ impl XScraper {
 
     /// Clicks an element X may redraw at any moment: a click on a removed element does nothing,
     /// so it is found again. Not for a click that submits something.
-    async fn click_redrawn(&self, what: &str, selectors: &[Sel]) -> Result<()> {
+    pub(super) async fn click_redrawn(&self, what: &str, selectors: &[Sel]) -> Result<()> {
         let mut attempts = 0;
         loop {
             let element = self.expect_first(what, secs(5), selectors).await?;
@@ -422,9 +533,9 @@ impl XScraper {
         }
     }
 
-    /// Saves the choice if X asks for it; true once the page confirms the addition.
-    async fn finish_adding(&self, checkbox: &Element) -> Result<bool> {
-        let ticked = || async { Ok(is_ticked(checkbox).await?.then_some(())) };
+    /// Saves the choice if X asks for it; true once the page confirms the change.
+    async fn finish_membership(&self, checkbox: &Element, member: bool) -> Result<bool> {
+        let ticked = || async { Ok((is_ticked(checkbox).await? == member).then_some(())) };
         if self.poll(secs(5), ticked).await?.is_none() {
             return Ok(false);
         }
@@ -446,7 +557,7 @@ impl XScraper {
         } else {
             // X unticks the box if it refuses the change.
             self.pause(1500, 2000).await;
-            if !is_ticked(checkbox).await? {
+            if is_ticked(checkbox).await? != member {
                 return Ok(false);
             }
         }

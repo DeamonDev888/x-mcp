@@ -4,21 +4,50 @@
 <button data-testid="1-follow" aria-label="Follow @{{user}}" id="follow">Follow</button>
 <script>
 const user = '{{user}}';
+fetch('/i/api/graphql/q/UserByScreenName');
+// As on X: a blocked profile is unblocked with a button of its own, not from the menu.
+if ('{{block}}' === 'unblock') {
+  document.body.insertAdjacentHTML('beforeend', '<button data-testid="1-unblock" id="unblocker">Blocked</button>');
+  unblocker.onclick = () => confirmThen('unblock', () => unblocker.remove());
+}
+function confirmThen(event, after) {
+  document.body.insertAdjacentHTML('beforeend', '<button data-testid="confirmationSheetConfirm" id="yes">OK</button>');
+  yes.onclick = async () => {
+    yes.remove();
+    await hit(event);
+    if (scenario === 'refused-answer') await fetch('/blocks/create');
+    after?.();
+  };
+}
 follow.onclick = () => { hit('follow'); if (scenario !== 'ignored') { follow.dataset.testid = '1-unfollow'; follow.setAttribute('aria-label', 'Following @' + user); } };
 more.onclick = () => {
-  document.body.insertAdjacentHTML('beforeend', '<div role="menu" id="menu"><div role="menuitem" id="lists">Add/remove from Lists</div></div>');
+  document.body.insertAdjacentHTML('beforeend', '<div role="menu" id="menu"><div role="menuitem" id="lists">Add/remove from Lists</div>'
+    + '<div role="menuitem" data-testid="{{mute}}" id="mute">{{mute}}</div>'
+    + '<div role="menuitem" data-testid="{{block}}" id="block">{{block}}</div></div>');
+  mute.onclick = async () => {
+    menu.remove();
+    if (scenario !== 'ignored') await hit('{{mute}}');
+    if (scenario === 'refused-answer') await fetch('/mutes/create');
+  };
+  block.onclick = () => {
+    menu.remove();
+    // The menu's "unblock" entry does nothing on X as this browser sees it.
+    if ('{{block}}' === 'block') confirmThen('block');
+  };
   lists.onclick = () => {
     menu.remove();
     const names = ['Crypto FR', 'Crypto', 'News'];
     document.body.insertAdjacentHTML('beforeend', `<div role="dialog" id="modal"><button data-testid="app-bar-close">x</button>${names
-      .map((n) => `<div role="checkbox" aria-checked="false"><div><span>${n}</span></div><span>about ${n}</span></div>`).join('')}
+      .map((n) => `<div role="checkbox" aria-checked="${scenario === 'member' && n === 'Crypto'}"><div><span>${n}</span></div><span>about ${n}</span></div>`).join('')}
       ${scenario === 'no-save' ? '' : '<button id="save"><span>Save</span></button>'}</div>`);
     for (const box of modal.querySelectorAll('[role=checkbox]')) box.onclick = () => {
-      box.setAttribute('aria-checked', 'true');
+      box.setAttribute('aria-checked', box.getAttribute('aria-checked') === 'true' ? 'false' : 'true');
+      modal.dataset.changed = box.querySelector('span').textContent;
       if (scenario === 'no-save') hit(`add-${user}-${box.querySelector('span').textContent}`);
     };
     if (scenario !== 'no-save') save.onclick = async () => {
-      await hit(`add-${user}-${modal.querySelector('[aria-checked=true] span').textContent}`);
+      const ticked = [...modal.querySelectorAll('[aria-checked=true] span')].some((s) => s.textContent === modal.dataset.changed);
+      await hit(`${ticked ? 'add' : 'remove'}-${user}-${modal.dataset.changed}`);
       if (scenario === 'batch-limited' && user === 'three') return toast('Rate limit exceeded');
       if (scenario === 'batch-refused' && user === 'two') return toast('This user cannot be added');
       modal.remove();

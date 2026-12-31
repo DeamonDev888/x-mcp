@@ -1,0 +1,15 @@
+<h1>My list</h1>
+<a href="/i/lists/20/info" id="edit">Edit List</a>
+<script>
+edit.onclick = (event) => {
+  event.preventDefault();
+  document.body.insertAdjacentHTML('beforeend', `<div role="dialog" id="form">
+    <input name="name" value="Old"><textarea name="description">about</textarea>
+    <input type="checkbox" id="private"><button id="done">Done</button></div>`);
+  done.onclick = async () => {
+    const q = (name) => form.querySelector(`[name=${name}]`).value;
+    await hit(`update-${q('name')}-${q('description')}-${form.querySelector('#private').checked}`);
+    if (scenario !== 'ignored') form.remove();
+  };
+};
+</script>

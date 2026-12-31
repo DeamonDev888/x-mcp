@@ -142,3 +142,21 @@ pub struct ItemMetadata {
     pub author_avatar: Option<String>,
     pub media_url: Option<String>,
 }
+
+/// An account as X's own API describes it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct XUser {
+    pub username: String,
+    pub name: String,
+    pub url: String,
+    pub bio: String,
+    pub location: String,
+    pub website: Option<String>,
+    pub followers: Option<u64>,
+    pub following: Option<u64>,
+    pub posts: Option<u64>,
+    pub followed_by_me: Option<bool>,
+    pub follows_me: Option<bool>,
+    pub muted: Option<bool>,
+    pub blocked: Option<bool>,
+}
