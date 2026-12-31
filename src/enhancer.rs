@@ -15,34 +15,6 @@ const TRANSLATE_URL: &str = "https://translate.googleapis.com/translate_a/single
 const TRANSLATE_TIMEOUT: Duration = Duration::from_secs(5);
 const TRANSLATE_MAX_CHARS: usize = 1000;
 
-/// Trading jargon restored after translation. Order matters: "marché de l'ours" before "ours".
-const GLOSSARY: &[(&str, &str)] = &[
-    ("marché du taureau", "Bull Market"),
-    ("marché de l'ours", "Bear Market"),
-    ("presse à imprimer", "Money Printer"),
-    ("taureaux", "Bulls"),
-    ("ours", "Bears"),
-    ("compression courte", "Short Squeeze"),
-    ("taux d'intérêt", "Taux"),
-    ("réserve fédérale", "FED"),
-    ("rendement", "Yield"),
-    ("objectif de cours", "Target"),
-    ("actions", "Actions"),
-    ("résultats", "Earnings"),
-    ("faucon", "Hawkish"),
-    ("colombe", "Dovish"),
-    ("contrats à terme", "Futures"),
-    ("marchés", "Marchés"),
-    ("augmentation", "Pump"),
-    ("diminution", "Dump"),
-    ("effondrement", "Crash"),
-    ("liquidation", "Liquidation"),
-    ("confiance", "Sentiment"),
-    ("clôture", "Close"),
-    ("overnight", "Overnight"),
-    ("spread", "Spread"),
-];
-
 const BULLISH: &[&str] = &[
     "buy", "long", "rally", "surge", "bullish", "up", "higher", "moon", "pumping", "🚀", "📈",
     "gem", "breakout",
@@ -212,37 +184,8 @@ impl Translator {
         let sentences = body[0].as_array().context("unexpected response")?;
         let translated: String = sentences.iter().filter_map(|s| s[0].as_str()).collect();
         anyhow::ensure!(!translated.is_empty(), "empty translation");
-        Ok(refine_financial_terms(&translated))
+        Ok(translated)
     }
-}
-
-/// Replaces whole words from the glossary, ignoring case.
-pub fn refine_financial_terms(text: &str) -> String {
-    static TERMS: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
-        let compile = |term| Regex::new(&format!("(?i){term}")).unwrap();
-        GLOSSARY
-            .iter()
-            .map(|&(term, jargon)| (compile(term), jargon))
-            .collect()
-    });
-    // Not `\b`: the original counts only these characters as part of a word.
-    let in_word = |c: Option<char>| {
-        c.is_some_and(|c| c.is_ascii_alphanumeric() || ('\u{c0}'..='\u{ff}').contains(&c))
-    };
-    TERMS.iter().fold(text.to_owned(), |text, (term, jargon)| {
-        let replaced = term.replace_all(&text, |captures: &regex::Captures| {
-            let found = captures.get(0).unwrap();
-            let before = text[..found.start()].chars().next_back();
-            let after = text[found.end()..].chars().next();
-            if in_word(before) || in_word(after) {
-                found.as_str()
-            } else {
-                jargon
-            }
-            .to_owned()
-        });
-        replaced.into_owned()
-    })
 }
 
 /// Tickers from `$BTC`, known `#hashtags`, or else a few keywords; unique, in order of appearance.

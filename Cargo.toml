@@ -22,6 +22,11 @@ exclude = [
     "watch_seen.json",
     "session.dat*",
     "login_profile*",
+    "profil",
+    "AGENTS.md",
+    "docs/index.html",
+    "docs/images",
+    "docs/.nojekyll",
 ]
 
 [lib]

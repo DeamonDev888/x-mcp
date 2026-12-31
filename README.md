@@ -69,8 +69,21 @@ copy .env.example .env
 bin\launch.bat
 ```
 
-Il faut alors Rust 1.89 ou plus récent. Vous pouvez aussi prendre un binaire des *Releases* GitHub, ou
-`cargo install litemcp-x` (les versions publiées avant la 3.2.0 n'ont pas le stealth obligatoire).
+Il faut alors Rust 1.89 ou plus récent.
+
+**Sans compiler :** les binaires de la dernière version, construits par la CI
+([toutes les versions](https://github.com/DeamonDev888/x-mcp/releases/latest)) :
+
+| Système | Fichier |
+|---|---|
+| Windows (x86_64) | [`x-mcp-windows-x86_64.exe`](https://github.com/DeamonDev888/x-mcp/releases/latest/download/x-mcp-windows-x86_64.exe) |
+| Linux (x86_64) | [`x-mcp-linux-x86_64`](https://github.com/DeamonDev888/x-mcp/releases/latest/download/x-mcp-linux-x86_64) |
+| macOS (Apple Silicon) | [`x-mcp-macos-aarch64`](https://github.com/DeamonDev888/x-mcp/releases/latest/download/x-mcp-macos-aarch64) |
+| macOS (Intel) | [`x-mcp-macos-x86_64`](https://github.com/DeamonDev888/x-mcp/releases/latest/download/x-mcp-macos-x86_64) |
+
+Sommes de contrôle : [`SHA256SUMS.txt`](https://github.com/DeamonDev888/x-mcp/releases/latest/download/SHA256SUMS.txt).
+Vous pouvez aussi faire `cargo install litemcp-x` (les versions publiées avant la 3.2.0 n'ont pas le
+stealth obligatoire).
 
 Le script compile le programme s'il n'existe pas encore, puis sert sur `http://localhost:3142/mcp`
 (`--port` ou `FASTMCP_PORT` pour en changer). Après une modification du code, recompilez avec
@@ -84,13 +97,13 @@ votre mot de passe. Les autres façons de se connecter sont [plus bas](#se-conne
 
 ### 3. Brancher votre IA
 
-Avec Claude Code (port `3170` si installé par MCP Control, `3142` avec `launch.bat`) :
+Avec Hermes (port `3170` si installé par MCP Control, `3142` avec `launch.bat`) :
 
 ```
-claude mcp add --transport http x http://localhost:3142/mcp
+hermes mcp add x --url http://localhost:3142/mcp
 ```
 
-Puis demandez par exemple : « Que dit mon fil X ce matin ? »
+Puis demandez par exemple : « Réponds à mon fil X. »
 
 ## Obscura
 
@@ -182,7 +195,7 @@ En attendant, `scrape_x_profile` continue sans session, avec les tweets que X mo
 { "mcpServers": { "x": { "type": "http", "url": "http://localhost:3142/mcp" } } }
 ```
 
-Avec Claude Code : `claude mcp add --transport http x http://localhost:3142/mcp`
+Avec Hermes : `hermes mcp add x --url http://localhost:3142/mcp`
 
 Le serveur n'écoute que sur la machine locale. Pour l'ouvrir au réseau (`FASTMCP_HOST`), il faut définir
 `MCP_BEARER_TOKEN` (24 caractères au moins), que le client envoie dans l'en-tête

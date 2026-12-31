@@ -6,7 +6,7 @@ use std::{collections::HashMap, path::Path, time::Instant};
 use x_mcp::{
     config::{Config, DbConfig, parse_dotenv},
     db::Db,
-    enhancer::{Enhancer, analyze_sentiment, extract_symbols, refine_financial_terms},
+    enhancer::{Enhancer, analyze_sentiment, extract_symbols},
     types::*,
     vectors::{VectorConfig, VectorInput, generate_vector_8d},
 };
@@ -125,38 +125,6 @@ fn matches_typescript_vectors_symbols_and_sentiment() {
 }
 
 #[test]
-fn matches_typescript_glossary() {
-    for (text, expected) in [
-        (
-            "Le Marché du taureau et les OURS, ours ours!",
-            "Le Bull Market et les Bears, Bears Bears!",
-        ),
-        (
-            "compression courte: taux d'intérêt en augmentation",
-            "Short Squeeze: Taux en Pump",
-        ),
-        (
-            "faucon,colombe;faucons colombes éours oursé",
-            "Hawkish,Dovish;faucons colombes éours oursé",
-        ),
-        (
-            "Réserve fédérale; rendement/spread et contrats à terme",
-            "FED; Yield/Spread et Futures",
-        ),
-        (
-            "marché de l'ours, l'ours; l'objectif de cours; les actions et résultats",
-            "Bear Market, l'Bears; l'Target; les Actions et Earnings",
-        ),
-        (
-            "effondrement diminution clôture CLÔTURE liquidation confiance",
-            "Crash Dump Close Close Liquidation Sentiment",
-        ),
-    ] {
-        assert_eq!(refine_financial_terms(text), expected);
-    }
-}
-
-#[test]
 fn timestamps() {
     let parsed = PreciseTimestamp::parse(Some("2026-01-15T07:00:00+01:00"));
     assert_eq!(
@@ -225,10 +193,10 @@ async fn enhanced_json_shape() {
         json,
         json!({
             "id": "1",
-            "title": "Les Bulls montent",
+            "title": "Les taureaux montent",
             "source": "X (@a)",
             "url": "https://x.com/a/status/1",
-            "content": "Les Bulls montent",
+            "content": "Les taureaux montent",
             "category": "TWEET",
             "sentiment": "bullish",
             "timestamp": {
