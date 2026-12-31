@@ -150,7 +150,7 @@ async fn status(config: &Config, state: &XTools, verify: bool) -> Result<()> {
     let health = state.status().await;
     eprintln!(
         "Base de données : {}",
-        health["init_error"].as_str().unwrap_or("connectée")
+        health["database"].as_str().unwrap_or_default()
     );
     let auth = if verify {
         state.verify(&Default::default()).await?

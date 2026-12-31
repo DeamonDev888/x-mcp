@@ -470,10 +470,7 @@ fn status_is_the_same_as_a_tool_and_as_a_resource() {
     let server = TestServer::start(&[]);
     let (_, tool) = server.call("x_scrape_status", json!({}));
     assert_eq!(tool["db_connected"], false);
-    assert!(
-        tool["init_error"].as_str().unwrap().contains("DB_PASSWORD"),
-        "{tool}"
-    );
+    assert_eq!(tool["database"], "désactivée (facultative)");
     assert_eq!(tool["session_configured"], false);
     assert_eq!(tool["auth"]["state"], "not_configured");
     assert_eq!(tool["obscura_found"], false);

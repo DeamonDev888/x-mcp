@@ -62,16 +62,14 @@ async fn is_ticked(checkbox: &Element) -> Result<bool> {
         .await
 }
 
+const PICKER_ATTEMPTS: usize = 4;
+
 impl XScraper {
     /// Reads the lists from X's own API responses: the page's markup does not expose their ids.
     pub async fn user_lists(&self) -> Result<Vec<XList>> {
         self.require_session().await?;
         // Les listes sont celles du compte connecté, jamais d'un autre : chaque compte a les siennes.
-        let handle = self
-            .poll(secs(10), || async { Ok(self.state().await?.handle) })
-            .await?
-            .context("compte connecté non reconnu sur la page de X")?;
-        let handle = valid_username(&handle)?;
+        let handle = self.signed_in_handle().await?;
         let responses = self
             .page
             .capture_responses(&["graphql", "Lists"], async {
@@ -103,6 +101,14 @@ impl XScraper {
             .iter()
             .for_each(|p| extract_lists(p, &self.base, &mut lists));
         Ok(lists)
+    }
+
+    async fn signed_in_handle(&self) -> Result<String> {
+        let handle = self
+            .poll(secs(10), || async { Ok(self.state().await?.handle) })
+            .await?
+            .context("compte connecté non reconnu sur la page de X")?;
+        Ok(valid_username(&handle)?.to_owned())
     }
 
     /// Creates a list and returns its id.
@@ -174,6 +180,7 @@ impl XScraper {
     }
 
     /// Opened directly: X reads `/i/lists` as the lists of a user named "i", which stays empty.
+    /// When X sends that address back home, the form is reached from the account's lists page.
     async fn open_list_form(&self) -> Result<()> {
         self.goto("/i/lists/create").await?;
         self.pause(2000, 3000).await;
@@ -186,7 +193,15 @@ impl XScraper {
             .trim_end_matches('/')
             .ends_with("/home")
         {
-            bail!("X a redirigé vers l'accueil au lieu du formulaire de création de liste");
+            let handle = self.signed_in_handle().await?;
+            self.goto(&format!("/{handle}/lists")).await?;
+            self.pause(2000, 3000).await;
+            self.dismiss_overlays().await?;
+            let link = [Sel::css(r#"a[href="/i/lists/create"]"#)];
+            self.expect_first("bouton de nouvelle liste", secs(20), &link)
+                .await?
+                .click()
+                .await?;
         }
         Ok(())
     }
@@ -325,7 +340,8 @@ impl XScraper {
             .with_context(|| format!("liste {list} absente de vos listes"))
     }
 
-    async fn add_to_named_list(&self, user: &str, list: &str) -> Result<()> {
+    /// Opens, from a profile, the dialog that ticks the lists the account belongs to.
+    async fn open_list_picker(&self, user: &str) -> Result<()> {
         self.goto(&format!("/{user}")).await?;
         let more = [Sel::css(r#"[data-testid="userActions"]"#)];
         let what = format!("menu du profil @{user}");
@@ -354,12 +370,25 @@ impl XScraper {
             Sel::text(item, "Listes"),
             Sel::css(r#"a[href*="add_member"]"#),
         ];
-        self.expect_first("option Ajouter/retirer des listes", secs(5), &entry)
-            .await?
-            .click()
+        self.click_redrawn("option Ajouter/retirer des listes", &entry)
             .await?;
         self.expect_first("choix des listes", secs(10), &[Sel::css(CHECKBOX)])
             .await?;
+        Ok(())
+    }
+
+    async fn add_to_named_list(&self, user: &str, list: &str) -> Result<()> {
+        // X often opens the picker without any list; nothing is submitted yet, so start over.
+        let mut attempts = 1;
+        while let Err(e) = self.open_list_picker(user).await {
+            if attempts == PICKER_ATTEMPTS
+                || e.is::<AuthError>()
+                || self.state().await.is_ok_and(|s| s.notice.is_some())
+            {
+                return Err(e);
+            }
+            attempts += 1;
+        }
         self.pause(500, 1000).await;
 
         let Some(checkbox) = self.list_checkbox(list).await? else {
@@ -375,6 +404,22 @@ impl XScraper {
             return Ok(());
         }
         Err(self.unconfirmed(&action).await)
+    }
+
+    /// Clicks an element X may redraw at any moment: a click on a removed element does nothing,
+    /// so it is found again. Not for a click that submits something.
+    async fn click_redrawn(&self, what: &str, selectors: &[Sel]) -> Result<()> {
+        let mut attempts = 0;
+        loop {
+            let element = self.expect_first(what, secs(5), selectors).await?;
+            match element.click().await {
+                Err(e) if attempts < 4 && format!("{e:#}").contains("stale element") => {
+                    attempts += 1;
+                    self.pause(300, 600).await;
+                }
+                done => return done,
+            }
+        }
     }
 
     /// Saves the choice if X asks for it; true once the page confirms the addition.

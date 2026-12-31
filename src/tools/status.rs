@@ -71,16 +71,19 @@ impl XTools {
     /// What can be told without starting the browser. Contains no secret.
     pub async fn status(&self) -> Value {
         let auth = self.session.status();
-        let db_error = self
-            .ready_db()
-            .await
-            .err()
-            .map(|error| format!("{error:#}"));
+        // The database is optional: its absence is a state, not a startup error.
+        let db = self.ready_db().await.map(|_| ());
+        let connected = db.is_ok();
+        let database = match db {
+            Ok(()) => "connectée".to_owned(),
+            Err(_) if self.config.db.is_none() => "désactivée (facultative)".to_owned(),
+            Err(error) => format!("facultative, injoignable : {error:#}"),
+        };
         json!({
             "status": "online",
             "server": "X MCP Server",
-            "db_connected": db_error.is_none(),
-            "init_error": db_error,
+            "db_connected": connected,
+            "database": database,
             "version": env!("CARGO_PKG_VERSION"),
             "session_configured": auth.state != AuthState::NotConfigured,
             "auth": auth,

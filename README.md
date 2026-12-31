@@ -163,5 +163,5 @@ Les tests n'agissent jamais sur X.
 - La connexion se fait dans une fenêtre : `X_EMAIL` et `X_PASSWORD` ne servent plus.
 - Un échec est signalé comme tel (`isError`) avec sa cause. Un paramètre inconnu est refusé.
 - `limit` est ramené entre 1 et 100 ; les réponses et citations sont limitées à 280 caractères.
-- Sans base de données, les tweets sont renvoyés quand même, avec `saved_to_db: false` et `db_error`.
+- La base de données est facultative : sans `DB_PASSWORD` elle est désactivée, et les tweets sont renvoyés quand même, avec `saved_to_db: false` et `db_error`.
 - Si le port est occupé, le serveur le signale au lieu d'arrêter l'autre programme.
