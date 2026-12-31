@@ -37,7 +37,7 @@ pub struct Config {
     pub http: HttpConfig,
     pub browser: BrowserConfig,
     pub auth: AuthConfig,
-    /// `None` when DB_PASSWORD is unset: the server then runs without a database.
+    /// `None` unless `DB_ENABLED=true`: the server runs without a database by default.
     pub db: Option<DbConfig>,
     /// Translate tweets to French through Google Translate. X_TRANSLATE, default true.
     pub translate: bool,
@@ -143,15 +143,19 @@ impl Config {
             // The official release, downloaded on first use (`browser::download`).
             None => crate::browser::download::managed_path(root),
         };
-        let db = match vars.raw("DB_PASSWORD") {
-            Some(password) => Some(DbConfig {
+        let db = if vars.bool("DB_ENABLED", false)? {
+            let password = vars
+                .raw("DB_PASSWORD")
+                .context("DB_PASSWORD is missing: DB_ENABLED=true requires DB_PASSWORD")?;
+            Some(DbConfig {
                 host: vars.string("DB_HOST", "localhost"),
                 port: vars.number("DB_PORT", 5432)?,
                 database: vars.string("DB_NAME", "financial_analyst"),
                 user: vars.string("DB_USER", "postgres"),
                 password: password.to_owned(),
-            }),
-            None => None,
+            })
+        } else {
+            None
         };
 
         let watch = match vars.get("X_WATCH_URL") {

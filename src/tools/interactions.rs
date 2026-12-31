@@ -59,17 +59,14 @@ pub fn register(registrar: Registrar) -> Registrar {
         .tool(
             "retweet_x_tweet",
             adds("Reposter un tweet", true),
-            "Reposte un tweet sans commentaire (pour en ajouter un : quote_x_tweet). Attention : \
-             lors des essais, X a refusé le repartage à ce navigateur. L'échec est alors \
-             signalé ; ne réessayez pas en boucle.",
+            "Reposte un tweet sans commentaire (pour en ajouter un : quote_x_tweet).",
             tweet(),
             XTools::retweet_x_tweet,
         )
         .tool(
             "unretweet_x_tweet",
             adds("Annuler un repost", true),
-            "Annule le repost d'un tweet. Non essayé en réel : X refuse le repartage à ce \
-             navigateur.",
+            "Annule le repost d'un tweet.",
             tweet(),
             XTools::unretweet_x_tweet,
         )

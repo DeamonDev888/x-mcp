@@ -7,8 +7,7 @@
 - Obscura tourne toujours en mode stealth (`SERVE_ARGS`, `src/browser/process.rs`) : ne pas le
   rendre facultatif.
 - Ne jamais afficher `.env` ni la session.
-- Contourner les problèmes techniques (API absentes d'Obscura, interface changée, lenteurs), pas les
-  refus de X, les CAPTCHA ni les vérifications de compte : les signaler.
+- Régler les problèmes techniques (API absentes d'Obscura, interface changée, lenteurs) et signaler les erreurs renvoyées par X.
 
 ## Essais
 

@@ -736,21 +736,31 @@ mod tests {
         let mut owned = Started::serve(&exe);
         let mut external = Started::serve(&exe);
         // The owner of the orphan: a process of this test, ended once recorded.
-        let mut owner = Started::serve(&exe);
+        let owner = Started::serve(&exe);
+        let orphan_pid = orphan.0.id();
+        let owner_pid = owner.0.id();
         let claims = [
-            claim_for(&dir, orphan.0.id(), owner.0.id()).unwrap(),
+            claim_for(&dir, orphan_pid, owner_pid).unwrap(),
             claim_for(&dir, owned.0.id(), std::process::id()).unwrap(),
         ];
         assert_eq!(sweep(&dir, &exe), 0, "killed under a live owner");
-        drop(owner.0.kill().and_then(|()| owner.0.wait()));
+        drop(owner);
+        assert!(
+            wait_until(|| os::state(owner_pid) == State::Gone),
+            "the owner did not exit"
+        );
 
         assert_eq!(sweep(&dir, &exe), 1);
         assert!(wait_until(|| !orphan.alive()), "the orphan survived");
+        assert!(
+            wait_until(|| os::state(orphan_pid) == State::Gone),
+            "the orphan is still visible to the OS"
+        );
         assert!(owned.alive() && external.alive());
         assert_eq!(sweep(&dir, &exe), 0);
         assert_eq!(records(&dir).len(), 1, "the orphan is still recorded");
         drop(claims);
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A port followed by two free ones: the workers listen on those after their parent's.

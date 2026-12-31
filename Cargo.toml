@@ -1,6 +1,6 @@
 [package]
 name = "litemcp-x"
-version = "3.3.1"
+version = "3.4.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Serveur MCP natif en Rust pour X (Twitter), propulsé par LiteMCP et le navigateur Obscura : lecture, fils de commentaires, listes, publications et interactions."

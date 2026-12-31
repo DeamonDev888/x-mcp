@@ -563,6 +563,7 @@ fn no_secret_is_ever_shown() {
     let server = TestServer::start(&[
         ("X_AUTH_TOKEN", AUTH_TOKEN),
         ("X_CT0", CT0),
+        ("DB_ENABLED", "true"),
         ("DB_PASSWORD", "motdepassebase"),
         ("DB_HOST", "127.0.0.1"),
         ("DB_PORT", "1"),

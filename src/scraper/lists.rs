@@ -150,13 +150,20 @@ impl XScraper {
         let url = format!("{}{path}", self.base);
         let responses = self
             .page
-            .capture_responses(&[&url, "graphql", "Lists"], async {
+            .capture_responses(&[&url, "list"], async {
                 self.goto(&path).await?;
                 let ready = format!("{LIST_CELL}, {}, {}", web::DATA, web::LIST_SHOWN);
-                self.settle(&ready, secs(8), 1000, 2000).await;
-                self.human_scroll().await?;
-                // What the scroll asks for is then waited for by the capture.
-                self.pause(1500, 2500).await;
+                self.settle(&ready, secs(8), 250, 500).await;
+                // On x-web, the document already carries the lists; only scroll when needed.
+                let embedded_ready = self
+                    .page
+                    .find(Sel::css(format!("{}, {}", web::DATA, web::LIST_SHOWN)))
+                    .await?
+                    .is_some();
+                if !embedded_ready {
+                    self.human_scroll().await?;
+                    self.pause(600, 1200).await;
+                }
                 Ok(())
             })
             .await?;

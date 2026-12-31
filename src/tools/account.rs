@@ -102,9 +102,8 @@ pub fn register(registrar: Registrar) -> Registrar {
             "update_x_profile",
             adds("Modifier mon profil", true),
             "Modifie votre profil public. Donnez au moins un champ ; seuls les champs donnés \
-             changent, et une chaîne vide efface la bio, la localisation ou le site. X a refusé \
-             cette modification à ce navigateur avec son ancienne interface, et elle n'est pas \
-             essayée avec la nouvelle : un échec est signalé, sans contournement.",
+             changent, et une chaîne vide efface la bio, la localisation ou le site. En cas \
+             d'erreur renvoyée par X, elle est signalée.",
             zod::object()
                 .opt("name", text("Nom affiché, 50 caractères au maximum"))
                 .opt("bio", text("Bio, 160 caractères au maximum"))

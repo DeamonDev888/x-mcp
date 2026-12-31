@@ -81,7 +81,7 @@ impl XTools {
         let db = self
             .db
             .as_ref()
-            .context("base de données non configurée (DB_PASSWORD absent)")?;
+            .context("base de données désactivée (DB_ENABLED=false)")?;
         timeout(DB_TIMEOUT, db.ensure_ready())
             .await
             .context("la base de données ne répond pas")??;

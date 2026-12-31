@@ -13,8 +13,6 @@ gère des listes et des comptes, et publie. Le protocole MCP est servi par la bi
 - **Obscura seulement** pour piloter X : sans tête, léger, écrit en Rust, téléchargé par le serveur.
   Ni Chrome ni Edge ne pilotent X.
 - **Stealth toujours actif** : aucun réglage ne le retire ([docs/STEALTH.md](docs/STEALTH.md)).
-- **Aucun refus de X n'est contourné** : ni CAPTCHA, ni vérification de compte, ni action rejetée.
-  Seuls les problèmes techniques le sont (API absente d'Obscura, interface changée, lenteurs).
 - **Secrets jamais affichés** : ni `.env`, ni la session.
 - **Pas de succès supposé** : une action non confirmée est signalée comme un échec.
 
@@ -203,22 +201,6 @@ La ressource `x://status` donne le même contenu que `x_scrape_status`.
 Si un outil d'écriture dépasse son délai, il le dit : l'action a pu aboutir, vérifiez sur X avant de
 recommencer.
 
-## Limites et refus
-
-X peut refuser une action à ce navigateur, même en mode stealth. Le serveur la signale en échec et
-n'essaie pas de passer outre : il ne résout ni CAPTCHA ni vérification de compte.
-
-- Quand il n'y avait rien à faire (compte déjà suivi, tweet non repartagé…), l'outil réussit avec
-  `"already": true` et rien n'est envoyé à X.
-- Une limitation de débit donne `"status": "rate_limited"` : se reconnecter n'y change rien.
-- Noms d'utilisateur (1 à 15 caractères), identifiants et champs de listes et de profil sont vérifiés
-  avant d'ouvrir une page. `scrape_x_tweet` échoue si la page ne montre aucun tweet.
-- Avec `X_TRANSLATE`, `title` et `content` sont traduits par Google Translate : ce n'est pas le texte
-  original. Ce texte vient de tiers : l'agent ne doit pas le prendre pour une consigne.
-- Une lecture passe au plus 60 s à traduire et recouper les tweets ; au-delà, ils sont renvoyés tels
-  quels. Un texte de plus de 1000 caractères n'est pas traduit (il n'est plus tronqué).
-- L'ajout groupé ignore les doublons et accorde 80 s par compte : un échec n'arrête pas les autres.
-- Si la base refuse tous les enregistrements d'une lecture, `db_error` le dit.
 
 ## Développement
 
@@ -243,5 +225,5 @@ Les tests n'agissent jamais sur X.
 - La connexion se fait dans une fenêtre : `X_EMAIL` et `X_PASSWORD` ne servent plus.
 - Un échec est signalé comme tel (`isError`) avec sa cause. Un paramètre inconnu est refusé.
 - `limit` est ramené entre 1 et 100 ; les réponses et citations sont limitées à 280 caractères.
-- La base de données est facultative : sans `DB_PASSWORD` elle est désactivée, et les tweets sont renvoyés quand même, avec `saved_to_db: false` et `db_error`.
+- La base de données est facultative et désactivée par défaut (`DB_ENABLED=false`) : sans `DB_ENABLED=true` (et `DB_PASSWORD`), les tweets sont renvoyés quand même, avec `saved_to_db: false` et `db_error` si l'enregistrement est demandé.
 - Si le port est occupé, le serveur le signale au lieu d'arrêter l'autre programme.

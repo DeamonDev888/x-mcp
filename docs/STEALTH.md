@@ -37,10 +37,7 @@ Sans la fonctionnalité, elle s'arrête à `(tracker blocking)`. `--help` ne per
 | `--identity`, `--storage-dir` | Non : les cookies seraient écrits en clair sur le disque |
 | Proxy | Par `OBSCURA_PROXY`, pour ne pas exposer le mot de passe ; SOCKS5 non pris en charge |
 
-## Limites
-
-Le stealth ne garantit pas que X accepte une action : des refus ont été observés avec ce mode actif.
-Il ne traite ni les CAPTCHA, ni les vérifications de compte, ni les limites de débit.
+## Notes techniques
 
 `src/browser/type_char.js` fabrique les événements clavier en JavaScript : la page peut l'observer.
 

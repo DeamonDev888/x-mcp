@@ -199,14 +199,13 @@ impl XScraper {
         let marker = format!("/{operation}");
         let responses = self
             .page
-            .capture_responses(&[&url, "/graphql/", &marker], async {
+            .capture_responses(&[&url, &marker], async {
                 self.goto(path).await?;
-                self.settle(&ready_mark(operation), secs(8), 1000, 2000)
-                    .await;
+                self.settle(&ready_mark(operation), secs(8), 250, 500).await;
                 // Each scroll asks X for more: they stay spaced.
                 for _ in 0..scrolls {
                     self.human_scroll().await?;
-                    self.pause(1000, 2000).await;
+                    self.pause(600, 1200).await;
                 }
                 Ok(())
             })

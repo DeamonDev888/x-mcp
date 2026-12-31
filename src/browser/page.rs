@@ -575,6 +575,7 @@ impl Page {
         mut events: UnboundedReceiver<Event>,
         mut finished: oneshot::Receiver<bool>,
     ) -> Vec<ResponseBody> {
+        let parts: Vec<String> = url_parts.iter().map(|p| p.to_ascii_lowercase()).collect();
         let mut bodies = Vec::new();
         let mut loading: HashMap<String, String> = HashMap::new();
         let mut deadline = None;
@@ -615,7 +616,8 @@ impl Page {
                             tracing::debug!(status, path, "réponse de X");
                         }
                     }
-                    if url_parts.iter().any(|part| url.contains(part)) {
+                    let lower = url.to_ascii_lowercase();
+                    if parts.iter().any(|part| lower.contains(part)) {
                         loading.insert(id.to_owned(), url.to_owned());
                     }
                 }

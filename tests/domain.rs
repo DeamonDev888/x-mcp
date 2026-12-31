@@ -459,7 +459,12 @@ fn config(vars: &[(&str, &str)]) -> anyhow::Result<Config> {
 
 #[test]
 fn config_defaults() {
-    let config = config(&[("DB_PASSWORD", ""), ("X_HANDLE", " "), ("FASTMCP_PORT", "")]).unwrap();
+    let config = config(&[
+        ("DB_PASSWORD", "unused-unless-enabled"),
+        ("X_HANDLE", " "),
+        ("FASTMCP_PORT", ""),
+    ])
+    .unwrap();
     let root = Path::new("root");
     assert_eq!(
         (
@@ -495,6 +500,7 @@ fn config_defaults() {
 #[test]
 fn config_values() {
     let config = config(&[
+        ("DB_ENABLED", "true"),
         ("DB_PASSWORD", "test"),
         ("X_TRANSLATE", "FALSE"),
         ("X_AUTO_LOGIN", "0"),
@@ -530,16 +536,26 @@ fn config_errors_name_the_variable() {
         ("FASTMCP_ENDPOINT", "/other", "FASTMCP_ENDPOINT"),
         ("X_MAX_PAGES", "0", "X_MAX_PAGES"),
         ("X_LOGIN_TIMEOUT_SECS", "-1", "X_LOGIN_TIMEOUT_SECS"),
+        ("DB_ENABLED", "maybe", "DB_ENABLED"),
         ("DB_PORT", "abc", "DB_PORT"),
         ("X_TRANSLATE", "maybe", "X_TRANSLATE"),
         ("X_AUTH_TOKEN", "fake", "X_CT0 is missing"),
         ("X_CT0", "fake", "X_AUTH_TOKEN is missing"),
     ] {
-        let error = config(&[("DB_PASSWORD", "test"), (name, value)])
-            .err()
-            .expect(name);
+        let error = config(&[
+            ("DB_ENABLED", "true"),
+            ("DB_PASSWORD", "test"),
+            (name, value),
+        ])
+        .err()
+        .expect(name);
         assert!(error.to_string().contains(expected), "{error}");
     }
+    let missing_pw = config(&[("DB_ENABLED", "true")]).err().unwrap();
+    assert!(
+        missing_pw.to_string().contains("DB_PASSWORD"),
+        "{missing_pw}"
+    );
 }
 
 #[test]
