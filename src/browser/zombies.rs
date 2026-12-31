@@ -605,7 +605,6 @@ mod tests {
     use super::*;
     use crate::browser::process::SERVE_ARGS;
     use std::{
-        net::TcpListener,
         process::{Child, Command, Stdio},
         time::Instant,
     };
@@ -757,6 +756,7 @@ mod tests {
     /// A port followed by two free ones: the workers listen on those after their parent's.
     #[cfg(windows)]
     fn three_free_ports() -> u16 {
+        use std::net::TcpListener;
         loop {
             let bind = |port| TcpListener::bind(("127.0.0.1", port));
             let first = bind(0).unwrap();
