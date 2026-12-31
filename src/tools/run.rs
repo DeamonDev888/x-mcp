@@ -85,7 +85,7 @@ impl XTools {
             .await
             .map_err(Stop::before_start)?;
         let failure_dir = self.config.browser.failure_dir.clone();
-        let scraper = XScraper::new(page, self.config.handle.clone(), failure_dir);
+        let scraper = XScraper::new(page, failure_dir);
         let outcome = bounded(deadline, ct, op(&scraper)).await;
 
         let refused = matches!(&outcome, Err(Stop::Failed(e)) if e.is::<AuthError>());

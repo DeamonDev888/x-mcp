@@ -461,7 +461,7 @@ fn config_defaults() {
     assert!(config.auth.auto_login && config.auth.login_browser.is_none());
     assert_eq!(config.auth.login_timeout.as_secs(), 600);
     assert!(config.auth.env_cookies.is_none());
-    assert!(config.db.is_none() && config.handle.is_none() && config.translate);
+    assert!(config.db.is_none() && config.translate);
     assert_eq!(config.log_dir, root.join("logs"));
     assert_eq!(config.log_level, "info");
     assert!(config.log_files.is_empty());
@@ -471,7 +471,6 @@ fn config_defaults() {
 fn config_values() {
     let config = config(&[
         ("DB_PASSWORD", "test"),
-        ("X_USERNAME", "@someone"),
         ("X_TRANSLATE", "FALSE"),
         ("X_AUTO_LOGIN", "0"),
         ("X_AUTH_TOKEN", "fake-token"),
@@ -487,7 +486,6 @@ fn config_values() {
         (db.database.as_str(), db.user.as_str()),
         ("financial_analyst", "postgres")
     );
-    assert_eq!(config.handle.as_deref(), Some("someone"));
     assert!(!config.translate && !config.auth.auto_login);
     let cookies = config.auth.env_cookies.unwrap();
     assert_eq!(

@@ -65,12 +65,13 @@ async fn is_ticked(checkbox: &Element) -> Result<bool> {
 impl XScraper {
     /// Reads the lists from X's own API responses: the page's markup does not expose their ids.
     pub async fn user_lists(&self) -> Result<Vec<XList>> {
-        let handle = self
-            .handle
-            .as_deref()
-            .context("X_HANDLE n'est pas défini : de quel compte lire les listes ?")?;
-        let handle = valid_username(handle).context("X_HANDLE")?;
         self.require_session().await?;
+        // Les listes sont celles du compte connecté, jamais d'un autre : chaque compte a les siennes.
+        let handle = self
+            .poll(secs(10), || async { Ok(self.state().await?.handle) })
+            .await?
+            .context("compte connecté non reconnu sur la page de X")?;
+        let handle = valid_username(&handle)?;
         let responses = self
             .page
             .capture_responses(&["graphql", "Lists"], async {

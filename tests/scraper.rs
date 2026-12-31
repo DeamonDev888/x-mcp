@@ -72,11 +72,7 @@ impl Fixture {
             allow_private_network: true,
         });
         let page = browser.new_page(None).await.unwrap();
-        let x = XScraper::new(page, Some("me".into()), failures.clone()).for_tests(
-            &base,
-            0.1,
-            Duration::from_secs(4),
-        );
+        let x = XScraper::new(page, failures.clone()).for_tests(&base, 0.1, Duration::from_secs(4));
         Self {
             site,
             browser,

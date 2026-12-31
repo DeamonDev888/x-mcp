@@ -28,7 +28,6 @@ const POLL: Duration = Duration::from_millis(250);
 
 pub struct XScraper {
     pub(crate) page: Page,
-    pub(crate) handle: Option<String>,
     pub(crate) failure_dir: PathBuf,
     base: String,
     /// Multiplier for the settling pauses and the typing delay.
@@ -181,10 +180,9 @@ const fn secs(n: u64) -> Duration {
 }
 
 impl XScraper {
-    pub fn new(page: Page, handle: Option<String>, failure_dir: PathBuf) -> Self {
+    pub fn new(page: Page, failure_dir: PathBuf) -> Self {
         Self {
             page,
-            handle,
             failure_dir,
             base: "https://x.com".into(),
             pace: 1.0,

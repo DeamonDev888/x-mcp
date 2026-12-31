@@ -29,8 +29,6 @@ pub struct Config {
     pub auth: AuthConfig,
     /// `None` when DB_PASSWORD is unset: the server then runs without a database.
     pub db: Option<DbConfig>,
-    /// X handle (no `@`) whose lists are managed. X_HANDLE.
-    pub handle: Option<String>,
     /// Translate tweets to French through Google Translate. X_TRANSLATE, default true.
     pub translate: bool,
     pub log_dir: PathBuf,
@@ -135,11 +133,6 @@ impl Config {
                 }
             }
         };
-        let handle = ["X_HANDLE", "X_USERNAME"]
-            .iter()
-            .find_map(|name| vars.get(name))
-            .map(|handle| handle.trim_start_matches('@').to_owned())
-            .filter(|handle| !handle.is_empty());
         let db = match vars.raw("DB_PASSWORD") {
             Some(password) => Some(DbConfig {
                 host: vars.string("DB_HOST", "localhost"),
@@ -208,7 +201,6 @@ impl Config {
                 env_cookies,
             },
             db,
-            handle,
             translate: vars.bool("X_TRANSLATE", true)?,
             log_dir: path("LOG_DIR", "logs"),
             log_level: vars.string("LOG_LEVEL", "info"),

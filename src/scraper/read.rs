@@ -69,6 +69,18 @@ fn encode(value: &str) -> String {
     out
 }
 
+/// Un problème de session reste tel quel ; tout autre échec de la recherche est expliqué : X
+/// refuse souvent la recherche à un navigateur sans fenêtre, alors que les autres lectures passent.
+fn search_error(error: anyhow::Error) -> anyhow::Error {
+    if error.downcast_ref::<AuthError>().is_some() {
+        return error;
+    }
+    error.context(
+        "recherche X indisponible : X la refuse parfois à ce navigateur (contrôle anti-bot) ; \
+         scrape_x_profile, scrape_x_list et scrape_x_home restent utilisables",
+    )
+}
+
 impl XScraper {
     pub async fn search(&self, query: &str, limit: usize) -> Result<Timeline> {
         if query.trim().is_empty() {
@@ -77,6 +89,7 @@ impl XScraper {
         self.require_session().await?;
         self.timeline(&format!("/search?q={}&f=live", encode(query)), limit)
             .await
+            .map_err(search_error)
     }
 
     /// Public: works without a session.
@@ -276,6 +289,15 @@ fn split_thread(all: Vec<TweetItem>, focal_id: &str, limit: usize, title: String
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn search_error_explains_but_keeps_auth_errors() {
+        let other = search_error(anyhow::anyhow!("ni tweet ni message reconnu"));
+        assert!(format!("{other:#}").contains("recherche X indisponible"));
+        let auth = anyhow::Error::new(AuthError::new(AuthState::Expired));
+        assert!(!format!("{auth:#}").contains("indisponible"));
+        assert!(search_error(auth).downcast_ref::<AuthError>().is_some());
+    }
+
     use super::*;
 
     fn raw(id: &str, content: &str) -> RawTweet {
