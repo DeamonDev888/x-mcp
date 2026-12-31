@@ -103,6 +103,12 @@ Avec Hermes (port `3170` si installé par MCP Control, `3142` avec `launch.bat`)
 hermes mcp add x --url http://localhost:3142/mcp
 ```
 
+Avec la CLI d'Antigravity :
+
+```
+agy mcp add x http://localhost:3142/mcp
+```
+
 Puis demandez par exemple : « Réponds à mon fil X. »
 
 ## Obscura
