@@ -160,3 +160,45 @@ pub struct XUser {
     pub muted: Option<bool>,
     pub blocked: Option<bool>,
 }
+
+/// A non-tweet notification from `/notifications` (likes, reposts, follows, quotes…).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NotificationItem {
+    pub kind: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actors: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tweet_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tweet_url: Option<String>,
+}
+
+/// Engagement metrics of a single tweet.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct TweetAnalytics {
+    pub tweet_id: String,
+    pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author_handle: Option<String>,
+    pub views: Option<u64>,
+    pub likes: Option<u64>,
+    pub reposts: Option<u64>,
+    pub replies: Option<u64>,
+    pub quotes: Option<u64>,
+    pub bookmarks: Option<u64>,
+}
+
+/// Summary of a DM conversation from `/messages`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct DmConversation {
+    pub conversation_id: String,
+    pub url: String,
+    #[serde(default)]
+    pub participants: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<String>,
+    pub unread: bool,
+}

@@ -486,6 +486,7 @@ mod tests {
                 .no_tool_timeout(),
             state: state.clone(),
             runtime: runtime.handle().clone(),
+            denied: Vec::new(),
         };
         let endless = async move |_: &XTools, _: Value, ct: &CancellationToken| {
             ct.cancelled().await;

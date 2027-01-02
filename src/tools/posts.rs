@@ -1,7 +1,7 @@
 //! Tools that publish: tweet, reply, quote.
 use super::{
     Registrar, XTools, adds,
-    run::{done, now},
+    run::{already, done, now},
     validate,
 };
 use litemcp::{
@@ -88,6 +88,21 @@ pub fn register(registrar: Registrar) -> Registrar {
             zod::object().field("tweet_id", id("à supprimer")),
             XTools::delete_x_tweet,
         )
+        .tool(
+            "pin_x_tweet",
+            adds("Épingler un tweet", true),
+            "Épingle un de vos tweets en haut de votre profil (remplace l'éventuel tweet déjà \
+             épinglé).",
+            zod::object().field("tweet_id", id("à épingler")),
+            XTools::pin_x_tweet,
+        )
+        .tool(
+            "unpin_x_tweet",
+            adds("Désépingler un tweet", true),
+            "Désépingle un tweet actuellement épinglé sur votre profil.",
+            zod::object().field("tweet_id", id("à désépingler")),
+            XTools::unpin_x_tweet,
+        )
 }
 
 impl XTools {
@@ -139,6 +154,34 @@ impl XTools {
             Ok(done("delete_tweet", "tweet_id", id))
         };
         self.respond("delete_x_tweet", result.await)
+    }
+
+    async fn pin_x_tweet(&self, p: DeleteTweetParams, ct: &CancellationToken) -> CallToolResult {
+        let result = async {
+            let id = validate::id("tweet_id", &p.tweet_id)?;
+            let unchanged = self
+                .write(ct, async |x| {
+                    x.pin_tweet(id).await?;
+                    Ok(x.was_unchanged())
+                })
+                .await?;
+            Ok(already(done("pin_tweet", "tweet_id", id), unchanged))
+        };
+        self.respond("pin_x_tweet", result.await)
+    }
+
+    async fn unpin_x_tweet(&self, p: DeleteTweetParams, ct: &CancellationToken) -> CallToolResult {
+        let result = async {
+            let id = validate::id("tweet_id", &p.tweet_id)?;
+            let unchanged = self
+                .write(ct, async |x| {
+                    x.unpin_tweet(id).await?;
+                    Ok(x.was_unchanged())
+                })
+                .await?;
+            Ok(already(done("unpin_tweet", "tweet_id", id), unchanged))
+        };
+        self.respond("unpin_x_tweet", result.await)
     }
 }
 

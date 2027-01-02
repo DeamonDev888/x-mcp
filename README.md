@@ -51,6 +51,7 @@ imitent, et voici ce qui a été essayé sur X avec la nouvelle :
 | Répondre, citer | Saisie vérifiée, **envoi non essayé** |
 | Supprimer un tweet, modifier le profil | Non essayés |
 | `x_auth_login`, `x_auth_logout`, bridge des mentions | Non essayés |
+| Signets, épinglage, analytics tweet, DM | Ajoutés en 3.5.0, non essayés en direct |
 
 Les libellés français de la nouvelle interface et les demandes d'abonnement à un compte protégé ne
 sont pas vérifiés non plus. Avec l'ancienne interface, X renvoyait à ce navigateur un résultat vide à
@@ -111,6 +112,10 @@ agy mcp add x http://localhost:3142/mcp
 ```
 
 Puis demandez par exemple : « Réponds à mon fil X. »
+
+Pour que votre agent sache bien se servir du serveur, donnez-lui aussi le skill
+[`skills/x-mcp`](skills/x-mcp/SKILL.md) : copiez ce dossier dans celui de ses skills
+(`~/.claude/skills/` pour Claude Code).
 
 ## Obscura
 
@@ -224,7 +229,9 @@ dans `.env.example`.
 | `scrape_x_list` | `list_id`, `limit?`, `save_to_db?` |
 | `scrape_x_tweet` | `tweet_id`, `limit?` (10), `save_to_db?` (false) — lit le tweet, son fil parent (`ancestors`) et ses commentaires (`replies`), et permet de descendre dans les réponses imbriquées |
 | `scrape_x_home` | `limit?` (10), `save_to_db?` (false) — fil d'accueil `/home` |
-| `scrape_x_notifications` | `limit?` (10), `mentions_only?` (true), `save_to_db?` (false) |
+| `scrape_x_notifications` | `tab?` (`"mentions"` ou `"all"`), `limit?` (10), `mentions_only?` (true), `save_to_db?` (false) |
+| `list_x_bookmarks` | `limit?` (10), `save_to_db?` (false) — signets `/i/bookmarks` |
+| `get_x_tweet_analytics` | `tweet_id` — vues/impressions, J'aime, reposts, réponses, citations, signets |
 | `list_user_lists` | |
 | `create_x_list` | `name`, `description?`, `private?` (false) |
 | `delete_x_list` | `list_id` |
@@ -241,9 +248,13 @@ dans `.env.example`.
 | `post_x_tweet` | `content`, `media_path?` |
 | `reply_to_x_tweet`, `quote_x_tweet` | `tweet_id`, `content` |
 | `delete_x_tweet` | `tweet_id` |
+| `pin_x_tweet`, `unpin_x_tweet` | `tweet_id` |
 | `like_x_tweet`, `unlike_x_tweet` | `tweet_id` |
 | `retweet_x_tweet`, `unretweet_x_tweet` | `tweet_id` |
+| `bookmark_x_tweet`, `unbookmark_x_tweet` | `tweet_id` |
 | `follow_x_user`, `unfollow_x_user` | `username` |
+| `list_x_dms` | `limit?` (20) — boîte de réception `/messages` |
+| `send_x_dm` | `username`, `content` |
 
 
 ### Bridge IN : réveiller un agent

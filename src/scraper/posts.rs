@@ -410,6 +410,114 @@ impl XScraper {
         }
     }
 
+    pub async fn pin_tweet(&self, tweet_id: &str) -> Result<()> {
+        self.set_pin(tweet_id, true).await
+    }
+
+    pub async fn unpin_tweet(&self, tweet_id: &str) -> Result<()> {
+        self.set_pin(tweet_id, false).await
+    }
+
+    async fn set_pin(&self, tweet_id: &str, pin: bool) -> Result<()> {
+        let id = valid_id(tweet_id)?;
+        self.require_session().await?;
+        let article = self.open_tweet(id).await?;
+        self.check_session().await?;
+        let menu = r#"[data-testid="caret"], button[aria-haspopup="menu"][aria-label="More"], button[aria-haspopup="menu"][aria-label="Plus"]"#;
+        first_in(&article, menu)
+            .await?
+            .context("menu du tweet introuvable")?
+            .click()
+            .await?;
+        self.pause(400, 800).await;
+
+        let pin_items = menu_items(&[
+            "Pin to your profile",
+            "Pin",
+            "Épingler sur votre profil",
+            "Épingler",
+        ]);
+        let unpin_items = menu_items(&[
+            "Unpin from profile",
+            "Unpin",
+            "Désépingler du profil",
+            "Désépingler",
+        ]);
+        let (wanted, opposite) = if pin {
+            (&pin_items, &unpin_items)
+        } else {
+            (&unpin_items, &pin_items)
+        };
+        let target = match self.poll(secs(5), || self.page.find_first(wanted)).await? {
+            Some(item) => item,
+            None => {
+                if self.page.find_first(opposite).await?.is_some() {
+                    return self.unchanged();
+                }
+                let what = if pin {
+                    "option Épingler introuvable (ce tweet appartient-il à votre compte ?)"
+                } else {
+                    "option Désépingler introuvable (ce tweet appartient-il à votre compte ?)"
+                };
+                return Err(self.not_found(what).await);
+            }
+        };
+        target.click().await?;
+        self.pause(400, 800).await;
+
+        let confirm_labels: &[&str] = if pin {
+            &["Pin", "Épingler"]
+        } else {
+            &["Unpin", "Désépingler"]
+        };
+        let confirm = self
+            .expect("confirmation d'épinglage", secs(5), || {
+                self.confirm_button(confirm_labels)
+            })
+            .await?;
+        let action = if pin {
+            "épinglage du tweet"
+        } else {
+            "désépinglage du tweet"
+        };
+        let endpoints: &[&str] = if pin {
+            &["/PinTweet", "/TweetPin", "pin_tweet"]
+        } else {
+            &["/UnpinTweet", "/TweetUnpin", "unpin_tweet"]
+        };
+        let mut toast_ok = false;
+        let responses = self
+            .page
+            .capture_responses(endpoints, async {
+                self.submit(&confirm, action).await?;
+                let confirmed = || async {
+                    if let Ok(Some(toast)) = self.toast().await {
+                        let lower = toast.text.to_lowercase();
+                        let matched = if pin {
+                            lower.contains("pinned") || lower.contains("épingl")
+                        } else {
+                            lower.contains("unpinned") || lower.contains("désépingl")
+                        };
+                        if matched {
+                            return Ok(Some(()));
+                        }
+                    }
+                    Ok(None)
+                };
+                toast_ok = matches!(self.poll(secs(8), confirmed).await, Ok(Some(())));
+                Ok(())
+            })
+            .await?;
+        if let Some(why) = api_refusal(&responses) {
+            bail!("{action} refusé par X : {why}");
+        }
+        if toast_ok || api_accepted(&responses) {
+            Ok(())
+        } else {
+            Err(self.unconfirmed(action).await)
+        }
+    }
+
     /// A screenshot, or the page's text where Obscura was built without rendering.
     async fn save_failure(&self) -> Option<PathBuf> {
         let name = format!("FAILED_REAL_SOURCE_{}", Utc::now().timestamp_millis());

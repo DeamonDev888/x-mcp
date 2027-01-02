@@ -3,7 +3,7 @@ use crate::auth::{AuthConfig, SessionCookies};
 use anyhow::{Context, Result, bail};
 use regex::Regex;
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     str::FromStr,
     time::Duration,
@@ -46,6 +46,8 @@ pub struct Config {
     pub log_level: String,
     /// Extra log files. LOG_FILES, comma-separated.
     pub log_files: Vec<PathBuf>,
+    /// Tool names blocked server-side. X_DENY_TOOLS, comma-separated.
+    pub deny_tools: BTreeSet<String>,
 }
 
 #[derive(Clone)]
@@ -226,6 +228,14 @@ impl Config {
                 .map(str::trim)
                 .filter(|file| !file.is_empty())
                 .map(|file| root.join(file))
+                .collect(),
+            deny_tools: vars
+                .get("X_DENY_TOOLS")
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
                 .collect(),
         })
     }

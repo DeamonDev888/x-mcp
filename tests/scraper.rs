@@ -192,6 +192,7 @@ async fn page(State(site): State<Arc<Site>>, uri: Uri) -> Response {
                 include_str!("fixtures/composer.html")
             )
         }
+        ["i", "web", "status", _] if web => include_str!("fixtures/web_status.html"),
         ["i", "web", "status", _] => status,
         ["settings", "profile"] if web => include_str!("fixtures/web_settings_profile.html"),
         ["notifications", "mentions"] if web => include_str!("fixtures/web_empty.html"),
@@ -947,5 +948,24 @@ async fn web_reads_an_empty_page() {
     let f = Fixture::new("web").await;
     let timeline = f.x.notifications(true, 5).await.unwrap();
     assert!(timeline.tweets.is_empty());
+    f.done().await;
+}
+
+#[tokio::test]
+async fn web_reads_the_tweet_of_a_status_page() {
+    let f = Fixture::new("web-status").await;
+    for id in ["222", "223"] {
+        let thread = f.x.tweet_thread(id, 5).await.unwrap();
+        let tweet = thread.tweet.expect("tweet of the page");
+        assert_eq!(tweet.id, id);
+        assert_eq!(tweet.author_handle, "focal");
+        assert_eq!(tweet.author_name, "Focal Name");
+        assert_eq!(tweet.content, "Main text");
+        assert_eq!(thread.ancestors.len(), 1);
+        assert_eq!(thread.ancestors[0].id, "111");
+        assert_eq!(thread.replies.len(), 1);
+        assert_eq!(thread.replies[0].id, "333");
+        assert_eq!(thread.replies[0].content, "Reply");
+    }
     f.done().await;
 }

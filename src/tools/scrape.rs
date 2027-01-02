@@ -5,7 +5,7 @@ use super::{
     validate,
 };
 use crate::{
-    scraper::{Timeline, TweetThread, XScraper},
+    scraper::{NotificationsFeed, Timeline, TweetThread, XScraper},
     types::{NewsCategory, TweetItem},
     vectors::VectorConfig,
 };
@@ -66,7 +66,13 @@ struct HomeParams {
 struct NotificationsParams {
     limit: f64,
     mentions_only: bool,
+    tab: Option<String>,
     save_to_db: bool,
+}
+
+#[derive(Deserialize)]
+struct AnalyticsParams {
+    tweet_id: String,
 }
 
 /// What every tool that returns tweets says about them.
@@ -167,22 +173,53 @@ pub fn register(registrar: Registrar) -> Registrar {
             "scrape_x_notifications",
             read_only("Lire les notifications et mentions"),
             &described(
-                "Lit les tweets des notifications du compte connecté, par défaut les mentions et \
-                 réponses qui lui sont adressées. Les notifications qui ne sont pas des tweets \
-                 (abonnements, J'aime) ne sont pas renvoyées.",
+                "Lit les notifications du compte connecté. Utilisez tab: \"mentions\" (par défaut) \
+                 pour les mentions et réponses, ou tab: \"all\" pour toutes les notifications \
+                 (incluant citations, réponses sans @ explicite, J'aime, reposts et nouveaux \
+                 abonnés dans notifications).",
             ),
             common(
-                zod::object().opt(
-                    "mentions_only",
-                    describe(
-                        "true : mentions et réponses seulement ; false : toutes les notifications",
-                        zod::boolean(),
+                zod::object()
+                    .opt(
+                        "tab",
+                        describe(
+                            "Onglet à lire : \"mentions\" (mentions et réponses) ou \"all\" \
+                             (toutes les notifications). Prend le pas sur mentions_only.",
+                            zod::enumeration(&["all", "mentions"]),
+                        ),
                     )
-                    .default(true),
-                ),
+                    .opt(
+                        "mentions_only",
+                        describe(
+                            "true : mentions et réponses seulement ; false : toutes les \
+                             notifications (ignoré si tab est précisé)",
+                            zod::boolean(),
+                        )
+                        .default(true),
+                    ),
                 "",
             ),
             XTools::scrape_x_notifications,
+        )
+        .tool(
+            "list_x_bookmarks",
+            read_only("Lire mes signets"),
+            &described(
+                "Lit les tweets enregistrés dans les signets (/i/bookmarks) du compte connecté.",
+            ),
+            common(zod::object(), ""),
+            XTools::list_x_bookmarks,
+        )
+        .tool(
+            "get_x_tweet_analytics",
+            read_only("Statistiques d'un tweet"),
+            "Récupère les statistiques d'un tweet (vues/impressions, J'aime, reposts, réponses, \
+             citations, signets). Utile pour suivre les performances de ses propres posts.",
+            zod::object().field(
+                "tweet_id",
+                describe("ID numérique du tweet (pas son URL)", zod::string()),
+            ),
+            XTools::get_x_tweet_analytics,
         )
 }
 
@@ -251,22 +288,69 @@ impl XTools {
     ) -> CallToolResult {
         let result = async {
             let limit = validate::limit(p.limit);
-            let mentions_only = p.mentions_only;
-            let read = async |x: &XScraper| x.notifications(mentions_only, limit).await;
-            let scraped = self.scrape(Access::Read, p.save_to_db, ct, read).await?;
-            let feed = if mentions_only {
-                "mentions"
-            } else {
-                "notifications"
+            let mentions_only = match p.tab.as_deref() {
+                Some("all") => false,
+                Some("mentions") => true,
+                _ => p.mentions_only,
             };
+            let deadline = Instant::now() + SCRAPE_TIMEOUT;
+            let NotificationsFeed {
+                tweets,
+                notifications,
+                title,
+            } = self
+                .on_x(Access::Read, SCRAPE_TIMEOUT, ct, async |x| {
+                    x.notifications_feed(mentions_only, limit).await
+                })
+                .await?;
+            let scraped = self
+                .enhance_and_save(tweets, title, p.save_to_db, deadline, ct)
+                .await?;
+            let feed = if mentions_only { "mentions" } else { "all" };
+            let mut value = output("scrape_x_notifications", ("feed", feed), false, scraped);
+            if !mentions_only {
+                value["metadata"]["notifications_count"] = notifications.len().into();
+                value["notifications"] = json!(notifications);
+            }
+            Ok(value)
+        };
+        self.respond("scrape_x_notifications", result.await)
+    }
+
+    async fn list_x_bookmarks(&self, p: HomeParams, ct: &CancellationToken) -> CallToolResult {
+        let result = async {
+            let limit = validate::limit(p.limit);
+            let read = async |x: &XScraper| x.bookmarks(limit).await;
+            let scraped = self.scrape(Access::Read, p.save_to_db, ct, read).await?;
             Ok(output(
-                "scrape_x_notifications",
-                ("feed", feed),
+                "list_x_bookmarks",
+                ("feed", "bookmarks"),
                 false,
                 scraped,
             ))
         };
-        self.respond("scrape_x_notifications", result.await)
+        self.respond("list_x_bookmarks", result.await)
+    }
+
+    async fn get_x_tweet_analytics(
+        &self,
+        p: AnalyticsParams,
+        ct: &CancellationToken,
+    ) -> CallToolResult {
+        let result = async {
+            let id = validate::id("tweet_id", &p.tweet_id)?;
+            let stats = self
+                .on_x(Access::Read, SCRAPE_TIMEOUT, ct, async |x| {
+                    x.tweet_analytics(id).await
+                })
+                .await?;
+            Ok(json!({
+                "success": true,
+                "analytics": stats,
+                "timestamp": now(),
+            }))
+        };
+        self.respond("get_x_tweet_analytics", result.await)
     }
 
     async fn scrape_x_tweet(&self, p: TweetThreadParams, ct: &CancellationToken) -> CallToolResult {

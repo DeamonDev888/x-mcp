@@ -235,8 +235,14 @@ fn the_catalogue_matches_the_typescript_server() {
                 "limit=10:number",
                 "mentions_only=true:boolean",
                 "save_to_db=false:boolean",
+                "tab?:string",
             ],
         ),
+        (
+            "list_x_bookmarks",
+            vec!["limit=10:number", "save_to_db=false:boolean"],
+        ),
+        ("get_x_tweet_analytics", vec!["tweet_id:string"]),
         ("list_user_lists", vec![]),
         (
             "create_x_list",
@@ -262,10 +268,16 @@ fn the_catalogue_matches_the_typescript_server() {
         ),
         ("quote_x_tweet", vec!["content:string", "tweet_id:string"]),
         ("delete_x_tweet", vec!["tweet_id:string"]),
+        ("pin_x_tweet", vec!["tweet_id:string"]),
+        ("unpin_x_tweet", vec!["tweet_id:string"]),
         ("like_x_tweet", vec!["tweet_id:string"]),
         ("unlike_x_tweet", vec!["tweet_id:string"]),
         ("retweet_x_tweet", vec!["tweet_id:string"]),
         ("unretweet_x_tweet", vec!["tweet_id:string"]),
+        ("bookmark_x_tweet", vec!["tweet_id:string"]),
+        ("unbookmark_x_tweet", vec!["tweet_id:string"]),
+        ("list_x_dms", vec!["limit=20:number"]),
+        ("send_x_dm", vec!["content:string", "username:string"]),
         ("follow_x_user", vec!["username:string"]),
         ("unfollow_x_user", vec!["username:string"]),
         ("x_scrape_status", vec![]),
@@ -350,7 +362,10 @@ fn annotations_tell_reads_from_writes() {
         with("readOnlyHint"),
         [
             "get_x_account_info",
+            "get_x_tweet_analytics",
             "list_user_lists",
+            "list_x_bookmarks",
+            "list_x_dms",
             "list_x_followers",
             "list_x_following",
             "list_x_list_members",
@@ -516,6 +531,14 @@ fn without_a_session_tools_ask_for_a_sign_in() {
         ("unretweet_x_tweet", json!({ "tweet_id": "1" })),
         ("follow_x_user", json!({ "username": "a" })),
         ("unfollow_x_user", json!({ "username": "a" })),
+        ("bookmark_x_tweet", json!({ "tweet_id": "1" })),
+        ("unbookmark_x_tweet", json!({ "tweet_id": "1" })),
+        ("list_x_bookmarks", json!({})),
+        ("pin_x_tweet", json!({ "tweet_id": "1" })),
+        ("unpin_x_tweet", json!({ "tweet_id": "1" })),
+        ("get_x_tweet_analytics", json!({ "tweet_id": "1" })),
+        ("list_x_dms", json!({})),
+        ("send_x_dm", json!({ "username": "a", "content": "hi" })),
     ] {
         let (is_error, value) = server.call(tool, arguments);
         assert!(is_error, "{tool}");
@@ -530,6 +553,47 @@ fn without_a_session_tools_ask_for_a_sign_in() {
     let (is_error, value) = server.call("scrape_x_profile", json!({ "username": "a" }));
     assert!(is_error);
     assert_eq!(value["status"], "error", "{value}");
+}
+
+#[test]
+fn deny_tools_hides_blocked_tools() {
+    let denied = "x_auth_logout, delete_x_tweet, delete_x_list, block_x_user, update_x_profile";
+    let server = TestServer::start(&[("X_DENY_TOOLS", denied)]);
+    let tools = server.client().list_tools().unwrap();
+    let names: Vec<_> = tools["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.len(), EXPECTED_TOOL_COUNT - 5);
+    for blocked in [
+        "x_auth_logout",
+        "delete_x_tweet",
+        "delete_x_list",
+        "block_x_user",
+        "update_x_profile",
+    ] {
+        assert!(
+            !names.contains(&blocked),
+            "{blocked} ne doit pas être exposé"
+        );
+        assert!(
+            server.client().call_tool(blocked, json!({})).is_err(),
+            "{blocked} doit être refusé"
+        );
+    }
+    let (_, status) = server.call("x_scrape_status", json!({}));
+    assert_eq!(
+        status["denied_tools"],
+        json!([
+            "block_x_user",
+            "delete_x_list",
+            "delete_x_tweet",
+            "update_x_profile",
+            "x_auth_logout"
+        ])
+    );
 }
 
 #[test]

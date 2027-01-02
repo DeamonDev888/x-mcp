@@ -10,6 +10,8 @@ const REPOST: &str =
     r#"[data-testid="retweet"], [data-engagement-action="retweet"] button[aria-pressed="false"]"#;
 const REPOSTED: &str =
     r#"[data-testid="unretweet"], [data-engagement-action="retweet"] button[aria-pressed="true"]"#;
+const BOOKMARK: &str = r#"[data-testid="bookmark"], [data-engagement-action="bookmark"] button[aria-pressed="false"], button[aria-label="Bookmark"], button[aria-label="Signet"], button[aria-label="Ajouter aux signets"]"#;
+const BOOKMARKED: &str = r#"[data-testid="removeBookmark"], [data-engagement-action="bookmark"] button[aria-pressed="true"], button[aria-label="Remove Bookmark"], button[aria-label="Retirer des signets"], button[aria-label="Supprimer le signet"]"#;
 
 /// Where we stand with an account, as told by its follow button.
 #[derive(Debug, Clone, Copy)]
@@ -138,6 +140,36 @@ impl XScraper {
                 action: "annulation du repost",
                 confirm,
                 endpoints: &["retweet", "repost"],
+            },
+        )
+        .await
+    }
+
+    pub async fn bookmark(&self, tweet_id: &str) -> Result<()> {
+        self.switch(
+            tweet_id,
+            Switch {
+                wanted: BOOKMARKED,
+                other: BOOKMARK,
+                missing: "bouton Signet introuvable",
+                action: "ajout aux signets",
+                confirm: Vec::new(),
+                endpoints: &["CreateBookmark", "Bookmark", "bookmark"],
+            },
+        )
+        .await
+    }
+
+    pub async fn unbookmark(&self, tweet_id: &str) -> Result<()> {
+        self.switch(
+            tweet_id,
+            Switch {
+                wanted: BOOKMARK,
+                other: BOOKMARKED,
+                missing: "bouton Retirer des signets introuvable",
+                action: "retrait des signets",
+                confirm: Vec::new(),
+                endpoints: &["DeleteBookmark", "Bookmark", "bookmark"],
             },
         )
         .await

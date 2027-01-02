@@ -5,6 +5,45 @@ use super::*;
 const NAME_FIELD: &str = r#"input[name="name"], [role="dialog"] input[maxlength="25"]"#;
 const DESCRIPTION_FIELD: &str =
     r#"textarea[name="description"], [role="dialog"] textarea[maxlength="100"]"#;
+/// Search input inside the list's "Manage members" -> "Suggested" dialog.
+const MEMBER_SEARCH: &str = r#"[data-testid="SearchBox_Search_Input"], [role="dialog"] input[type="search"], [role="dialog"] input[type="text"], [role="dialog"] input[placeholder*="Search" i], [role="dialog"] input[placeholder*="Rechercher" i], [role="dialog"] input[aria-label*="Search" i], [role="dialog"] input[aria-label*="Rechercher" i]"#;
+
+/// `(user)`: finds the Add or Remove button for `@user` in the currently open Manage members list.
+/// Returns `{ state: "add" | "remove" }` and tags the button with `data-x-mcp-member-btn`.
+const FIND_MEMBER_BUTTON: &str = r#"(user) => {
+  document.querySelectorAll('[data-x-mcp-member-btn]').forEach((el) => el.removeAttribute('data-x-mcp-member-btn'));
+  const target = user.toLowerCase();
+  const norm = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const isAdd = (b) => {
+    const t = norm(b.textContent), a = norm(b.getAttribute('aria-label'));
+    return ['add', 'ajouter'].includes(t) || b.getAttribute('aria-pressed') === 'false'
+      || a === 'add' || a === 'ajouter' || a.startsWith('add @') || a.startsWith('ajouter @');
+  };
+  const isRemove = (b) => {
+    const t = norm(b.textContent), a = norm(b.getAttribute('aria-label'));
+    return ['remove', 'retirer', 'supprimer'].includes(t) || b.getAttribute('aria-pressed') === 'true'
+      || a === 'remove' || a === 'retirer' || a.startsWith('remove @') || a.startsWith('retirer @');
+  };
+  const scope = document.querySelector('[role="dialog"]') || document.body;
+  const cells = [...scope.querySelectorAll('[data-testid="UserCell"], [role="listitem"]')];
+  const candidates = cells.length ? cells : [...scope.querySelectorAll('a[href]')].map((a) => a.closest('div')).filter(Boolean);
+  for (const cell of candidates) {
+    const links = [...cell.querySelectorAll('a[href]')];
+    const matchesLink = links.some((a) => {
+      const h = (a.getAttribute('href') || '').replace(/^https?:\/\/[^/]+/, '').split(/[?#]/)[0].replace(/^\/+|\/+$/g, '');
+      return h.toLowerCase() === target;
+    });
+    const matchesAt = new RegExp(`@${target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9_])`, 'i').test(cell.textContent || '');
+    if (!matchesLink && !matchesAt) continue;
+    const buttons = [...cell.querySelectorAll('button, [role="button"]')];
+    for (const b of buttons) {
+      if (isAdd(b)) { b.setAttribute('data-x-mcp-member-btn', 'add'); return 'add'; }
+      if (isRemove(b)) { b.setAttribute('data-x-mcp-member-btn', 'remove'); return 'remove'; }
+    }
+  }
+  return null;
+}"#;
+
 /// A line of the list picker: a checkbox, or in the newer interface an Add / Remove button.
 const CHOICE: &str = r#"[role="checkbox"], [role="dialog"] button[aria-pressed]"#;
 
@@ -240,10 +279,17 @@ impl XScraper {
         }
         self.pause(500, 1000).await;
 
-        let next = self
-            .next_button()
-            .await?
-            .context("bouton Suivant introuvable ou désactivé, liste non créée")?;
+        let next = match self.poll(secs(5), || self.next_button()).await? {
+            Some(button) => button,
+            None => {
+                // Some X builds only enable Next after a fresh input event on the name field.
+                field.click().await?;
+                field.fill(name).await?;
+                self.poll(secs(5), || self.next_button())
+                    .await?
+                    .context("bouton Suivant introuvable ou désactivé, liste non créée")?
+            }
+        };
         let action = format!("création de la liste « {name} »");
         let mut shown = None;
         let responses = self
@@ -343,8 +389,11 @@ impl XScraper {
     async fn next_button(&self) -> Result<Option<Element>> {
         for css in [
             r#"[data-testid="NextButton"]"#,
+            r#"[data-testid="listCreateNextButton"]"#,
             r#"[aria-label="Next"]"#,
             r#"[aria-label="Suivant"]"#,
+            r#"[aria-label="Create"]"#,
+            r#"[aria-label="Créer"]"#,
         ] {
             if let Some(button) = self.page.find(css).await?
                 && usable(&button).await?
@@ -352,8 +401,21 @@ impl XScraper {
                 return Ok(Some(button));
             }
         }
-        self.labelled_button(&self.body().await?, &["Next", "Suivant"])
-            .await
+        if let Some(button) = self
+            .labelled_button(&self.body().await?, &["Next", "Suivant", "Create", "Créer"])
+            .await?
+        {
+            return Ok(Some(button));
+        }
+        if let Some(button) = self
+            .page
+            .find(r#"[role="dialog"] button[type="submit"]"#)
+            .await?
+            && usable(&button).await?
+        {
+            return Ok(Some(button));
+        }
+        Ok(None)
     }
 
     pub async fn delete_list(&self, list_id: &str) -> Result<()> {
@@ -428,15 +490,39 @@ impl XScraper {
     pub async fn add_user_to_list(&self, username: &str, list: &str) -> Result<()> {
         let user = valid_username(username)?;
         self.require_session().await?;
-        let name = self.list_name(list).await?;
-        self.set_membership(user, &name, true).await
+        let (list_id, name) = self.resolve_list(list).await?;
+        if self.is_own_handle(user).await {
+            let id = self.require_list_id(list_id, &name).await?;
+            return self.set_membership_via_list(user, &id, true).await;
+        }
+        match self.set_membership(user, &name, true).await {
+            Ok(()) => Ok(()),
+            Err(error) if self.should_fallback_to_list_page(&error).await => {
+                tracing::debug!("fallback page de liste pour @{user} : {error:#}");
+                let id = self.require_list_id(list_id, &name).await?;
+                self.set_membership_via_list(user, &id, true).await
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub async fn remove_user_from_list(&self, username: &str, list: &str) -> Result<()> {
         let user = valid_username(username)?;
         self.require_session().await?;
-        let name = self.list_name(list).await?;
-        self.set_membership(user, &name, false).await
+        let (list_id, name) = self.resolve_list(list).await?;
+        if self.is_own_handle(user).await {
+            let id = self.require_list_id(list_id, &name).await?;
+            return self.set_membership_via_list(user, &id, false).await;
+        }
+        match self.set_membership(user, &name, false).await {
+            Ok(()) => Ok(()),
+            Err(error) if self.should_fallback_to_list_page(&error).await => {
+                tracing::debug!("fallback page de liste pour @{user} : {error:#}");
+                let id = self.require_list_id(list_id, &name).await?;
+                self.set_membership_via_list(user, &id, false).await
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Changes what is given of one of our lists, through its edit dialog.
@@ -538,11 +624,48 @@ impl XScraper {
         Ok(())
     }
 
-    /// Adds users one by one. One failure does not stop the batch; X limiting requests or
-    /// closing the session does, and the remaining users are reported as failed.
+    /// Adds users one by one. Uses the list's Manage members search box when available (faster,
+    /// and works for adding our own account), falling back to each user's profile menu otherwise.
+    /// One failure does not stop the batch; X limiting requests or closing the session does, and
+    /// the remaining users are reported as failed.
     pub async fn bulk_add_users(&self, usernames: &[String], list: &str) -> Result<BatchResult> {
         self.require_session().await?;
-        let name = self.list_name(list).await?;
+        let (list_id, name) = self.resolve_list(list).await?;
+        // Fast path: when a numeric list_id is known and we have multiple users, try opening the
+        // list's Manage members -> Suggested search box once and add everyone from there.
+        if usernames.len() > 1
+            && let Some(ref id) = list_id
+            && self.open_manage_members_search(id).await.is_ok()
+        {
+            let mut result = BatchResult::default();
+            for (i, username) in usernames.iter().enumerate() {
+                if i > 0 {
+                    self.pause(1200, 2500).await;
+                }
+                let added = tokio::time::timeout(secs(45), async {
+                    self.toggle_member_in_search(valid_username(username)?, true)
+                        .await
+                })
+                .await
+                .unwrap_or_else(|_| Err(anyhow!("délai dépassé, état inconnu : vérifiez sur X")));
+                let Err(error) = added else {
+                    result.added.push(username.clone());
+                    continue;
+                };
+                let auth = error.is::<AuthError>();
+                if auth && i == 0 {
+                    return Err(error);
+                }
+                if auth || error.is::<RateLimited>() {
+                    tracing::error!("ajouts à « {name} » interrompus à {username} : {error:#}");
+                    result.failed.extend_from_slice(&usernames[i..]);
+                    break;
+                }
+                tracing::warn!("{username} non ajouté à « {name} » : {error:#}");
+                result.failed.push(username.clone());
+            }
+            return Ok(result);
+        }
         let mut result = BatchResult::default();
         for (i, username) in usernames.iter().enumerate() {
             if i > 0 {
@@ -550,8 +673,19 @@ impl XScraper {
             }
             // A deadline of its own: one slow profile must not lose what the batch already did.
             let added = tokio::time::timeout(secs(80), async {
-                self.set_membership(valid_username(username)?, &name, true)
-                    .await
+                let user = valid_username(username)?;
+                if self.is_own_handle(user).await {
+                    let id = self.require_list_id(list_id.clone(), &name).await?;
+                    return self.set_membership_via_list(user, &id, true).await;
+                }
+                match self.set_membership(user, &name, true).await {
+                    Ok(()) => Ok(()),
+                    Err(error) if self.should_fallback_to_list_page(&error).await => {
+                        let id = self.require_list_id(list_id.clone(), &name).await?;
+                        self.set_membership_via_list(user, &id, true).await
+                    }
+                    Err(error) => Err(error),
+                }
             });
             let added = added
                 .await
@@ -575,14 +709,32 @@ impl XScraper {
         Ok(result)
     }
 
-    /// The dialog on a profile shows names only, so an id has to be translated.
-    async fn list_name(&self, list: &str) -> Result<String> {
+    async fn is_own_handle(&self, user: &str) -> bool {
+        self.state()
+            .await
+            .ok()
+            .and_then(|s| s.handle)
+            .is_some_and(|h| h.eq_ignore_ascii_case(user))
+    }
+
+    /// True when the profile-menu path failed simply because the `...` menu was absent (e.g. own
+    /// account), and not because of auth or a profile notice (suspended, missing, etc.).
+    async fn should_fallback_to_list_page(&self, error: &anyhow::Error) -> bool {
+        if error.is::<AuthError>() || error.is::<RateLimited>() {
+            return false;
+        }
+        let msg = format!("{error:#}");
+        msg.contains("menu du profil") && self.state().await.is_ok_and(|s| s.notice.is_none())
+    }
+
+    /// Resolves `list` into `(optional numeric id, display name)`.
+    async fn resolve_list(&self, list: &str) -> Result<(Option<String>, String)> {
         let list = list.trim();
         if list.is_empty() {
             bail!("liste non précisée");
         }
         if valid_id(list).is_err() {
-            return Ok(list.to_owned());
+            return Ok((None, list.to_owned()));
         }
         let lists = self.user_lists().await?;
         let found = lists
@@ -590,8 +742,196 @@ impl XScraper {
             .find(|l| l.id == list)
             .or_else(|| lists.iter().find(|l| l.name.trim() == list));
         found
-            .map(|l| l.name.clone())
+            .map(|l| (Some(l.id.clone()), l.name.clone()))
             .with_context(|| format!("liste {list} absente de vos listes"))
+    }
+
+    /// Ensures we have the numeric id of a list (looking up `user_lists` if only its name was given).
+    async fn require_list_id(&self, id: Option<String>, name: &str) -> Result<String> {
+        if let Some(id) = id {
+            return Ok(id);
+        }
+        let lists = self.user_lists().await?;
+        lists
+            .into_iter()
+            .find(|l| l.name.trim().eq_ignore_ascii_case(name.trim()))
+            .map(|l| l.id)
+            .with_context(|| format!("liste « {name} » absente de vos listes"))
+    }
+
+    /// Adds or removes `user` via the list's own "Manage members" page (works for self-add).
+    async fn set_membership_via_list(&self, user: &str, list_id: &str, member: bool) -> Result<()> {
+        if member {
+            self.open_manage_members_search(list_id).await?;
+            self.toggle_member_in_search(user, true).await
+        } else {
+            self.open_manage_members_dialog(list_id).await?;
+            self.toggle_member_in_current_view(user, false).await
+        }
+    }
+
+    /// Opens the "Manage members" dialog from `/i/lists/{list_id}/info` (or `/i/lists/{list_id}`).
+    async fn open_manage_members_dialog(&self, list_id: &str) -> Result<()> {
+        self.goto(&format!("/i/lists/{list_id}/info")).await?;
+        let manage_labels = ["Manage members", "Gérer les membres"];
+        let find_manage = || async {
+            if let Some(link) = self
+                .page
+                .find(Sel::css(format!(r#"a[href="/i/lists/{list_id}/members"]"#)))
+                .await?
+                && usable(&link).await?
+            {
+                return Ok(Some(link));
+            }
+            let names: Vec<String> = manage_labels.iter().map(|s| (*s).to_owned()).collect();
+            self.exact(r#"a, button, [role="button"], [role="link"]"#, &names)
+                .await
+        };
+        let manage = match self.poll(secs(8), find_manage).await? {
+            Some(el) => el,
+            None => {
+                self.check_session().await?;
+                self.goto(&format!("/i/lists/{list_id}")).await?;
+                let edit = [
+                    Sel::css(format!(r#"a[href="/i/lists/{list_id}/info"]"#)),
+                    Sel::css(r#"a[href$="/info"]"#),
+                    Sel::css(r#"[aria-label="Edit List"]"#),
+                    Sel::css(r#"[aria-label="Modifier la liste"]"#),
+                ];
+                self.expect_first("bouton Modifier la liste", secs(10), &edit)
+                    .await?
+                    .click()
+                    .await?;
+                self.expect("option Gérer les membres", secs(10), find_manage)
+                    .await?
+            }
+        };
+        self.refuse_cookies().await?;
+        manage.click().await?;
+        self.pause(600, 1200).await;
+        Ok(())
+    }
+
+    /// Opens the "Manage members" -> "Suggested" search box where any account (including self)
+    /// can be searched and added.
+    async fn open_manage_members_search(&self, list_id: &str) -> Result<()> {
+        // Classic X supports navigating straight to `/members/suggested`.
+        self.goto(&format!("/i/lists/{list_id}/members/suggested"))
+            .await?;
+        if self
+            .poll(secs(5), || self.page.find(MEMBER_SEARCH))
+            .await?
+            .is_some()
+        {
+            return Ok(());
+        }
+        self.open_manage_members_dialog(list_id).await?;
+        if self
+            .poll(secs(3), || self.page.find(MEMBER_SEARCH))
+            .await?
+            .is_some()
+        {
+            return Ok(());
+        }
+        // Switch to the "Suggested" / "Suggestions" tab to reveal the search input.
+        let tabs: Vec<String> = ["Suggested", "Suggestions"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        if let Some(tab) = self
+            .exact(r#"[role="tab"], a, button, [role="button"]"#, &tabs)
+            .await?
+        {
+            tab.click().await?;
+            self.pause(600, 1200).await;
+        }
+        self.expect_first(
+            "champ de recherche de membres de la liste",
+            secs(10),
+            &[Sel::css(MEMBER_SEARCH)],
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Searches `@user` in the currently open Manage members search input and adds/removes them.
+    async fn toggle_member_in_search(&self, user: &str, member: bool) -> Result<()> {
+        let input = self
+            .expect_first(
+                "champ de recherche de membres",
+                secs(8),
+                &[Sel::css(MEMBER_SEARCH)],
+            )
+            .await?;
+        input.fill("").await?;
+        self.pause(200, 400).await;
+        input.fill(user).await?;
+        self.pause(800, 1500).await;
+        self.toggle_member_in_current_view(user, member).await
+    }
+
+    /// Finds `@user` in the currently visible Manage members view and clicks Add / Remove.
+    async fn toggle_member_in_current_view(&self, user: &str, member: bool) -> Result<()> {
+        let state = self
+            .expect(
+                &format!("ligne de @{user} dans la gestion des membres"),
+                secs(10),
+                || async {
+                    self.page
+                        .call::<Option<String>>(FIND_MEMBER_BUTTON, json!(user))
+                        .await
+                },
+            )
+            .await?;
+        let wanted_before = if member { "add" } else { "remove" };
+        let wanted_after = if member { "remove" } else { "add" };
+        if state == wanted_after {
+            return self.unchanged();
+        }
+        let button = self
+            .page
+            .find("[data-x-mcp-member-btn]")
+            .await?
+            .with_context(|| format!("bouton {wanted_before} introuvable pour @{user}"))?;
+        let action = if member {
+            format!("ajout de @{user} à la liste")
+        } else {
+            format!("retrait de @{user} de la liste")
+        };
+        let marks = [
+            "/ListAddMember",
+            "/ListRemoveMember",
+            "/ListMemberAdd",
+            "/ListMemberRemove",
+        ];
+        let mut flipped = false;
+        let responses = self
+            .page
+            .capture_responses(&marks, async {
+                self.submit(&button, &action).await?;
+                flipped = self
+                    .poll(secs(8), || async {
+                        let now: Option<String> =
+                            self.page.call(FIND_MEMBER_BUTTON, json!(user)).await?;
+                        Ok(
+                            (now.as_deref() == Some(wanted_after) || (!member && now.is_none()))
+                                .then_some(()),
+                        )
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some();
+                Ok(())
+            })
+            .await?;
+        if let Some(why) = api_refusal(&responses) {
+            bail!("{action} refusé par X : {why}");
+        }
+        if api_accepted(&responses) || (responses.is_empty() && flipped) {
+            return Ok(());
+        }
+        Err(self.unconfirmed(&action).await)
     }
 
     /// Opens, from a profile, the dialog that ticks the lists the account belongs to.

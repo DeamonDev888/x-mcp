@@ -1,6 +1,7 @@
 //! MCP tools: shared state and registration. One module per domain.
 mod account;
 mod auth;
+mod dms;
 mod interactions;
 mod lists;
 mod posts;
@@ -26,7 +27,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-pub const EXPECTED_TOOL_COUNT: usize = 37;
+pub const EXPECTED_TOOL_COUNT: usize = 45;
 pub const STATUS_URI: &str = "x://status";
 
 /// An unreachable database must not hold up a call.
@@ -109,8 +110,9 @@ pub fn register_all(builder: ServerBuilder, state: Arc<XTools>, runtime: Handle)
         .resource_mime_type(STATUS_URI, "application/json");
     let mut registrar = Registrar {
         builder,
-        state,
+        state: state.clone(),
         runtime,
+        denied: Vec::new(),
     };
     for register in [
         status::register,
@@ -120,8 +122,30 @@ pub fn register_all(builder: ServerBuilder, state: Arc<XTools>, runtime: Handle)
         account::register,
         posts::register,
         interactions::register,
+        dms::register,
     ] {
         registrar = register(registrar);
+    }
+    if !state.config.deny_tools.is_empty() {
+        let unknown: Vec<&str> = state
+            .config
+            .deny_tools
+            .iter()
+            .filter(|name| !registrar.denied.contains(&name.as_str()))
+            .map(String::as_str)
+            .collect();
+        if !unknown.is_empty() {
+            tracing::warn!(
+                "X_DENY_TOOLS contient des noms d'outils inconnus : {}",
+                unknown.join(", ")
+            );
+        }
+        if !registrar.denied.is_empty() {
+            tracing::info!(
+                "outils désactivés (X_DENY_TOOLS) : {}",
+                registrar.denied.join(", ")
+            );
+        }
     }
     registrar.builder
 }
@@ -131,6 +155,7 @@ struct Registrar {
     builder: ServerBuilder,
     state: Arc<XTools>,
     runtime: Handle,
+    denied: Vec<&'static str>,
 }
 
 impl Registrar {
@@ -142,6 +167,10 @@ impl Registrar {
         schema: Obj,
         call: impl AsyncFn(&XTools, P, &CancellationToken) -> CallToolResult + Send + Sync + 'static,
     ) -> Self {
+        if self.state.config.deny_tools.contains(name) {
+            self.denied.push(name);
+            return self;
+        }
         let (state, runtime) = (self.state.clone(), self.runtime.clone());
         let handler = move |params: P| {
             Ok(runtime.block_on(state.run(async |ct| call(&state, params, ct).await)))

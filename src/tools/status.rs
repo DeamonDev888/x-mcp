@@ -81,7 +81,7 @@ impl XTools {
             Err(_) if self.config.db.is_none() => "désactivée (facultative)".to_owned(),
             Err(error) => format!("facultative, injoignable : {error:#}"),
         };
-        json!({
+        let mut status = json!({
             "status": "online",
             "server": "X MCP Server",
             "db_connected": connected,
@@ -95,9 +95,13 @@ impl XTools {
             "diagnostic": self.browser.diagnostics().await,
             "tools_loaded": [
                 "ScraperTools", "ListManagementTools", "AccountTools", "PostTools",
-                "InteractionTools", "AuthTools",
+                "InteractionTools", "DmTools", "AuthTools",
             ],
-        })
+        });
+        if !self.config.deny_tools.is_empty() {
+            status["denied_tools"] = json!(self.config.deny_tools);
+        }
+        status
     }
 
     pub fn obscura_found(&self) -> bool {

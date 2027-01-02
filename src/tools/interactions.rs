@@ -29,6 +29,8 @@ enum Reaction {
     Unlike,
     Repost,
     Unrepost,
+    Bookmark,
+    Unbookmark,
 }
 
 pub fn register(registrar: Registrar) -> Registrar {
@@ -71,6 +73,20 @@ pub fn register(registrar: Registrar) -> Registrar {
             XTools::unretweet_x_tweet,
         )
         .tool(
+            "bookmark_x_tweet",
+            adds("Enregistrer un tweet en signet", true),
+            "Ajoute un tweet aux signets privés du compte connecté pour y revenir plus tard.",
+            tweet(),
+            XTools::bookmark_x_tweet,
+        )
+        .tool(
+            "unbookmark_x_tweet",
+            adds("Retirer un tweet des signets", true),
+            "Retire un tweet des signets du compte connecté.",
+            tweet(),
+            XTools::unbookmark_x_tweet,
+        )
+        .tool(
             "follow_x_user",
             adds("Suivre un compte", true),
             "Suit un compte X. Restez sous 5 nouveaux abonnements par heure, sinon X peut \
@@ -105,6 +121,16 @@ impl XTools {
             .await
     }
 
+    async fn bookmark_x_tweet(&self, p: TweetParams, ct: &CancellationToken) -> CallToolResult {
+        self.react("bookmark_x_tweet", p, Reaction::Bookmark, ct)
+            .await
+    }
+
+    async fn unbookmark_x_tweet(&self, p: TweetParams, ct: &CancellationToken) -> CallToolResult {
+        self.react("unbookmark_x_tweet", p, Reaction::Unbookmark, ct)
+            .await
+    }
+
     async fn react(
         &self,
         tool: &str,
@@ -120,6 +146,8 @@ impl XTools {
                     Reaction::Unlike => x.unlike(id).await?,
                     Reaction::Repost => x.retweet(id).await?,
                     Reaction::Unrepost => x.unretweet(id).await?,
+                    Reaction::Bookmark => x.bookmark(id).await?,
+                    Reaction::Unbookmark => x.unbookmark(id).await?,
                 }
                 Ok(x.was_unchanged())
             };
@@ -129,6 +157,8 @@ impl XTools {
                 Reaction::Unlike => "unlike_tweet",
                 Reaction::Repost => "retweet",
                 Reaction::Unrepost => "unretweet",
+                Reaction::Bookmark => "bookmark_tweet",
+                Reaction::Unbookmark => "unbookmark_tweet",
             };
             Ok(already(done(action, "tweet_id", id), unchanged))
         };

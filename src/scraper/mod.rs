@@ -5,6 +5,7 @@
 //! `expect` reports session problems as `AuthError` and belongs before a submission;
 //! after one, only `poll` and `unconfirmed` may be used.
 mod account;
+mod dms;
 mod interactions;
 mod js;
 mod lists;
@@ -51,6 +52,13 @@ pub struct Timeline {
     pub title: String,
 }
 
+/// Result of reading `/notifications` (both tweets and non-tweet notifications).
+pub struct NotificationsFeed {
+    pub tweets: Vec<TweetItem>,
+    pub notifications: Vec<NotificationItem>,
+    pub title: String,
+}
+
 /// Result of reading a tweet and its surrounding conversation (ancestors + replies).
 pub struct TweetThread {
     pub ancestors: Vec<TweetItem>,
@@ -88,6 +96,8 @@ struct PageState {
     title: String,
     notice: Option<Notice>,
     tweets: usize,
+    #[serde(default)]
+    notifications: usize,
     signed_in: bool,
     /// Login links or form, and no sign of a session. A public page can look like this.
     signed_out: bool,

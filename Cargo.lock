@@ -1031,7 +1031,7 @@ checksum = "da0b6d996056d8d247095a72a71d56c5e9944386ad5d610b8a884bfd19359195"
 
 [[package]]
 name = "litemcp-x"
-version = "3.4.1"
+version = "3.5.0"
 dependencies = [
  "anyhow",
  "axum",

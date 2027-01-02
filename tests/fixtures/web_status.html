@@ -1,0 +1,37 @@
+<div id="tweets"></div>
+<script>
+// As on X's newer interface: the tweet of the page has no `<time>`, no `lang` on its text, and its
+// permalink comes after the tweet it quotes. 223 also has a picture, linked before the quote.
+const wanted = location.pathname.split('/').pop();
+const author = (handle, name) => `<a href="/${handle}"><img alt="@${handle}"></a><a href="/${handle}"><div dir="auto">${name}</div></a>`;
+const other = (handle, id, words) => `<article>${author(handle, handle)}
+  <a id="p${id}-time" href="/${handle}/status/${id}">1h</a><div dir="auto" lang="fr">${words}</div></article>`;
+const picture = wanted === '223' ? `<a href="/focal/status/${wanted}/photo/1">picture</a>` : '';
+tweets.innerHTML = other('parent', '111', 'Parent') + `<article>${author('focal', 'Focal Name')}
+  <div dir="auto"><span>Main text</span></div>${picture}
+  <div data-slot="embedded-tweet-frame"><a aria-hidden="true" href="/quoted/status/99"></a>
+    <article>${author('quoted', 'Quoted')}<div dir="auto" lang="en">Quoted text</div></article></div>
+  <a href="/focal/status/${wanted}">1:54 PM · Dec 30, 2026</a><a href="/focal/status/${wanted}/analytics">9 Views</a></article>`
+  + other('reply', '333', 'Reply');
+
+// Signed in, X shows tweets translated, without `lang`, until "Show original" is clicked.
+for (const words of [tweets.querySelector('article:nth-of-type(2) > div[dir="auto"]'),
+  tweets.lastElementChild.querySelector('div[dir="auto"][lang]')]) {
+  const original = words.innerHTML, lang = words.getAttribute('lang');
+  words.innerHTML = '<span>Translated text</span>';
+  words.removeAttribute('lang');
+  words.insertAdjacentHTML('beforebegin', '<div><span>Translated from French</span><button type="button"><span>Show original</span></button></div>');
+  const button = words.previousElementSibling.querySelector('button');
+  button.addEventListener('click', () => setTimeout(() => {
+    words.innerHTML = original;
+    if (lang) words.setAttribute('lang', lang);
+    button.textContent = 'Show translation';
+  }));
+}
+
+// The tweet of the page may be drawn after its replies.
+const late = tweets.querySelector('article:nth-of-type(2)');
+const after = late.nextElementSibling;
+late.remove();
+setTimeout(() => tweets.insertBefore(late, after), 1500);
+</script>

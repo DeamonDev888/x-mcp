@@ -5,6 +5,8 @@ use std::collections::HashSet;
 
 /// Rounds without any new tweet after which the end of the timeline is assumed.
 const STALLED_ROUNDS: u32 = 4;
+/// Times "Show original" is clicked before the page is read as it is.
+const TRANSLATION_ROUNDS: u32 = 8;
 
 #[derive(Debug, Deserialize)]
 struct RawTweet {
@@ -119,6 +121,100 @@ impl XScraper {
         self.timeline(path, limit).await
     }
 
+    /// Reads `/notifications` or `/notifications/mentions`, collecting both tweet items and
+    /// non-tweet notification cells (likes, reposts, new followers, quotes).
+    pub async fn notifications_feed(
+        &self,
+        mentions_only: bool,
+        limit: usize,
+    ) -> Result<NotificationsFeed> {
+        self.require_session().await?;
+        let path = if mentions_only {
+            "/notifications/mentions"
+        } else {
+            "/notifications"
+        };
+        self.goto(path).await?;
+        let mut tweets = Vec::new();
+        let mut notifications = Vec::new();
+        if self.wait_for_feed(true).await? {
+            self.pause(500, 1000).await;
+            let (t, n) = self.collect_notifications(limit, !mentions_only).await?;
+            tweets = t;
+            notifications = n;
+        }
+        Ok(NotificationsFeed {
+            tweets,
+            notifications,
+            title: self.page.title().await?,
+        })
+    }
+
+    pub async fn bookmarks(&self, limit: usize) -> Result<Timeline> {
+        self.require_session().await?;
+        self.timeline("/i/bookmarks", limit).await
+    }
+
+    /// Reads engagement metrics (views, likes, reposts, replies, quotes, bookmarks) for a tweet.
+    /// Prefers GraphQL payloads captured on the status page, with a DOM fallback.
+    pub async fn tweet_analytics(&self, tweet_id: &str) -> Result<TweetAnalytics> {
+        let id = valid_id(tweet_id)?;
+        self.require_session().await?;
+        let path = format!("/i/web/status/{id}");
+        let url = format!("{}{path}", self.base);
+        let responses = self
+            .page
+            .capture_responses(
+                &[&url, "/TweetDetail", "/TweetResultByRestId", "TweetResult"],
+                async {
+                    self.goto(&path).await?;
+                    self.tweet_article(id).await?;
+                    self.pause(600, 1200).await;
+                    Ok(())
+                },
+            )
+            .await?;
+        self.check_page().await?;
+        let mut payloads: Vec<Value> = responses
+            .iter()
+            .filter_map(|r| serde_json::from_str(&r.body).ok())
+            .collect();
+        for response in &responses {
+            for (_, data) in web::embedded(&response.body) {
+                payloads.push(json!({ "data": data }));
+            }
+        }
+        let mut stats = TweetAnalytics {
+            tweet_id: id.to_owned(),
+            url: format!("{}/i/web/status/{id}", self.base),
+            ..Default::default()
+        };
+        for payload in &payloads {
+            if let Some(found) = extract_tweet_analytics(payload, id, &self.base) {
+                merge_analytics(&mut stats, found);
+            }
+        }
+        // DOM fallback for any metrics not present in captured GraphQL responses.
+        if let Ok(Some(article)) = self.find_tweet(id).await
+            && let Ok(dom) = article
+                .call::<DomAnalytics>(DOM_ANALYTICS, Value::Null)
+                .await
+        {
+            stats.views = stats.views.or(dom.views);
+            stats.likes = stats.likes.or(dom.likes);
+            stats.reposts = stats.reposts.or(dom.reposts);
+            stats.replies = stats.replies.or(dom.replies);
+            stats.bookmarks = stats.bookmarks.or(dom.bookmarks);
+            if stats.author_handle.is_none()
+                && let Some(handle) = dom.handle
+            {
+                stats.url = format!("{}/{handle}/status/{id}", self.base);
+                stats.author_handle = Some(handle);
+            }
+        }
+        Ok(stats)
+    }
+
     /// Reads a tweet, its parent context (`ancestors`), and its comments (`replies`).
     /// Calling this on any reply's id navigates deeper into replies-to-replies.
     pub async fn tweet_thread(&self, tweet_id: &str, limit: usize) -> Result<TweetThread> {
@@ -126,6 +222,9 @@ impl XScraper {
         self.goto(&format!("/i/web/status/{id}")).await?;
         let mut all = Vec::new();
         if self.wait_for_tweets().await? {
+            // X may draw the replies before the tweet of the page, which scrolling down would
+            // then leave behind. One that never comes is reported as absent.
+            let _ = self.poll(secs(10), || self.find_tweet(id)).await;
             self.pause(500, 1000).await;
             all = self.collect_thread(limit + 10).await?;
         }
@@ -148,6 +247,10 @@ impl XScraper {
 
     /// `false` when X says there is nothing to show; an error when it shows anything else.
     async fn wait_for_tweets(&self) -> Result<bool> {
+        self.wait_for_feed(false).await
+    }
+
+    async fn wait_for_feed(&self, accept_notifications: bool) -> Result<bool> {
         let mut deadline = Instant::now() + secs(30);
         let mut seen = 0;
         let mut reloaded = false;
@@ -158,8 +261,9 @@ impl XScraper {
                 Ok(PageState {
                     notice: Some(notice),
                     tweets,
+                    notifications,
                     ..
-                }) if tweets == 0
+                }) if (tweets == 0 && (!accept_notifications || notifications == 0))
                     || notice.kind.auth_state().is_some()
                     || notice.kind == NoticeKind::Challenge =>
                 {
@@ -172,7 +276,11 @@ impl XScraper {
                         };
                     }
                 }
-                Ok(state) if state.tweets > 0 => return Ok(true),
+                Ok(state)
+                    if state.tweets > 0 || (accept_notifications && state.notifications > 0) =>
+                {
+                    return Ok(true);
+                }
                 // X's "Error" page is usually passing: load it once more.
                 Ok(state) if !reloaded && state.title.ends_with("/ Error") => {
                     reloaded = true;
@@ -194,6 +302,20 @@ impl XScraper {
         }
     }
 
+    /// The tweets on screen, in the words of their authors rather than as X translates them.
+    async fn extract(&self) -> Result<Vec<RawTweet>> {
+        for _ in 0..TRANSLATION_ROUNDS {
+            let read = self.page.call(js::EXTRACT, json!(false)).await?;
+            if let Some(tweets) = read {
+                return Ok(tweets);
+            }
+            self.pause(500, 900).await;
+        }
+        // A button that does not give the original back must not cost the whole page.
+        let read: Option<Vec<RawTweet>> = self.page.call(js::EXTRACT, json!(true)).await?;
+        Ok(read.unwrap_or_default())
+    }
+
     /// Scrolls until `limit` tweets are read or nothing new appears.
     async fn collect(&self, limit: usize) -> Result<Vec<TweetItem>> {
         let mut tweets = Vec::new();
@@ -201,11 +323,7 @@ impl XScraper {
         let mut stalled = 0;
         for _ in 0..limit + 10 {
             let mut progress = false;
-            for raw in self
-                .page
-                .call::<Vec<RawTweet>>(js::EXTRACT, Value::Null)
-                .await?
-            {
+            for raw in self.extract().await? {
                 if seen.insert(raw.id.clone()) {
                     progress = true;
                     tweets.extend(raw.into_item(&self.base));
@@ -222,6 +340,56 @@ impl XScraper {
         Ok(tweets)
     }
 
+    async fn collect_notifications(
+        &self,
+        limit: usize,
+        include_non_tweets: bool,
+    ) -> Result<(Vec<TweetItem>, Vec<NotificationItem>)> {
+        let mut tweets = Vec::new();
+        let mut notifications = Vec::new();
+        let mut seen_tweets = HashSet::new();
+        let mut seen_notifs = HashSet::new();
+        let mut stalled = 0;
+        for _ in 0..limit + 10 {
+            let mut progress = false;
+            for raw in self.extract().await? {
+                if seen_tweets.insert(raw.id.clone()) {
+                    progress = true;
+                    tweets.extend(raw.into_item(&self.base));
+                }
+            }
+            if include_non_tweets {
+                let rows: Vec<NotificationItem> = self
+                    .page
+                    .call(js::EXTRACT_NOTIFICATIONS, Value::Null)
+                    .await
+                    .unwrap_or_default();
+                for row in rows {
+                    let key = format!(
+                        "{}|{}|{}",
+                        row.kind,
+                        row.tweet_id.as_deref().unwrap_or(""),
+                        row.text
+                    );
+                    if seen_notifs.insert(key) {
+                        progress = true;
+                        notifications.push(row);
+                    }
+                }
+            }
+            stalled = if progress { 0 } else { stalled + 1 };
+            let total = tweets.len() + notifications.len();
+            if total >= limit || stalled >= STALLED_ROUNDS {
+                break;
+            }
+            self.page.scroll_by(1200).await?;
+            self.pause(1000, 1800).await;
+        }
+        tweets.truncate(limit);
+        notifications.truncate(limit);
+        Ok((tweets, notifications))
+    }
+
     /// Like `collect`, but also expands "Show replies" / "Show more replies" buttons.
     async fn collect_thread(&self, max_items: usize) -> Result<Vec<TweetItem>> {
         let mut tweets = Vec::new();
@@ -236,11 +404,7 @@ impl XScraper {
         ];
         for _ in 0..max_items + 10 {
             let mut progress = false;
-            for raw in self
-                .page
-                .call::<Vec<RawTweet>>(js::EXTRACT, Value::Null)
-                .await?
-            {
+            for raw in self.extract().await? {
                 if seen.insert(raw.id.clone()) {
                     progress = true;
                     tweets.extend(raw.into_item(&self.base));
@@ -270,6 +434,108 @@ impl XScraper {
         tweets.truncate(max_items);
         Ok(tweets)
     }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct DomAnalytics {
+    handle: Option<String>,
+    views: Option<u64>,
+    likes: Option<u64>,
+    reposts: Option<u64>,
+    replies: Option<u64>,
+    bookmarks: Option<u64>,
+}
+
+/// Extracts approximate engagement counts from a tweet's DOM when GraphQL data wasn't captured.
+const DOM_ANALYTICS: &str = r#"(article) => {
+  const parseCount = (raw) => {
+    if (!raw) return null;
+    const m = raw.replace(/\u00a0/g, ' ').match(/(\d+(?:[.,]\d+)?)\s*([KMB])?/i);
+    if (!m) return null;
+    const num = parseFloat(m[1].replace(',', '.'));
+    if (Number.isNaN(num)) return null;
+    const mult = { K: 1e3, M: 1e6, B: 1e9 }[(m[2] || '').toUpperCase()] || 1;
+    return Math.round(num * mult);
+  };
+  const metric = (css) => {
+    const el = article.querySelector(css);
+    if (!el) return null;
+    return parseCount(el.getAttribute('aria-label')) ?? parseCount(el.textContent);
+  };
+  const analyticsLink = article.querySelector('a[href$="/analytics"]');
+  const statusLink = article.querySelector('a[href*="/status/"]');
+  const handleMatch = statusLink && (statusLink.getAttribute('href') || '').match(/^\/([^/?#]+)\/status\/\d+/);
+  return {
+    handle: handleMatch && handleMatch[1] !== 'i' ? handleMatch[1] : null,
+    views: analyticsLink ? (parseCount(analyticsLink.getAttribute('aria-label')) ?? parseCount(analyticsLink.textContent)) : null,
+    likes: metric('[data-testid="like"], [data-testid="unlike"], [data-engagement-action="like"] button'),
+    reposts: metric('[data-testid="retweet"], [data-testid="unretweet"], [data-engagement-action="retweet"] button'),
+    replies: metric('[data-testid="reply"], [data-engagement-action="reply"] button'),
+    bookmarks: metric('[data-testid="bookmark"], [data-testid="removeBookmark"], [data-engagement-action="bookmark"] button'),
+  };
+}"#;
+
+fn json_u64(v: &Value) -> Option<u64> {
+    v.as_u64()
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+}
+
+fn extract_tweet_analytics(json: &Value, tweet_id: &str, base: &str) -> Option<TweetAnalytics> {
+    match json {
+        Value::Array(items) => items
+            .iter()
+            .find_map(|v| extract_tweet_analytics(v, tweet_id, base)),
+        Value::Object(map) => {
+            let matches_id = map
+                .get("rest_id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id == tweet_id)
+                || json
+                    .pointer("/legacy/id_str")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id == tweet_id);
+            if matches_id && (map.contains_key("legacy") || map.contains_key("views")) {
+                let handle = json
+                    .pointer("/core/user_results/result/core/screen_name")
+                    .or_else(|| json.pointer("/core/user_results/result/legacy/screen_name"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let url = match &handle {
+                    Some(h) => format!("{base}/{h}/status/{tweet_id}"),
+                    None => format!("{base}/i/web/status/{tweet_id}"),
+                };
+                return Some(TweetAnalytics {
+                    tweet_id: tweet_id.to_owned(),
+                    url,
+                    author_handle: handle,
+                    views: json.pointer("/views/count").and_then(json_u64),
+                    likes: json.pointer("/legacy/favorite_count").and_then(json_u64),
+                    reposts: json.pointer("/legacy/retweet_count").and_then(json_u64),
+                    replies: json.pointer("/legacy/reply_count").and_then(json_u64),
+                    quotes: json.pointer("/legacy/quote_count").and_then(json_u64),
+                    bookmarks: json.pointer("/legacy/bookmark_count").and_then(json_u64),
+                });
+            }
+            map.values()
+                .find_map(|v| extract_tweet_analytics(v, tweet_id, base))
+        }
+        _ => None,
+    }
+}
+
+fn merge_analytics(into: &mut TweetAnalytics, from: TweetAnalytics) {
+    if into.author_handle.is_none()
+        && let Some(h) = from.author_handle
+    {
+        into.url = from.url;
+        into.author_handle = Some(h);
+    }
+    into.views = into.views.or(from.views);
+    into.likes = into.likes.or(from.likes);
+    into.reposts = into.reposts.or(from.reposts);
+    into.replies = into.replies.or(from.replies);
+    into.quotes = into.quotes.or(from.quotes);
+    into.bookmarks = into.bookmarks.or(from.bookmarks);
 }
 
 fn split_thread(all: Vec<TweetItem>, focal_id: &str, limit: usize, title: String) -> TweetThread {
@@ -368,5 +634,43 @@ mod tests {
         assert_eq!(thread.tweet.as_ref().unwrap().id, "20");
         let reply_ids: Vec<_> = thread.replies.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(reply_ids, ["30", "40"]);
+    }
+
+    #[test]
+    fn analytics_extracted_from_graphql() {
+        let payload = json!({
+            "data": {
+                "tweetResult": {
+                    "result": {
+                        "rest_id": "42",
+                        "views": { "count": "12345" },
+                        "core": {
+                            "user_results": {
+                                "result": {
+                                    "legacy": { "screen_name": "fatagenttldb" }
+                                }
+                            }
+                        },
+                        "legacy": {
+                            "id_str": "42",
+                            "favorite_count": 88,
+                            "retweet_count": 12,
+                            "reply_count": 5,
+                            "quote_count": 3,
+                            "bookmark_count": 19
+                        }
+                    }
+                }
+            }
+        });
+        let stats = extract_tweet_analytics(&payload, "42", "https://x.com").unwrap();
+        assert_eq!(stats.author_handle.as_deref(), Some("fatagenttldb"));
+        assert_eq!(stats.url, "https://x.com/fatagenttldb/status/42");
+        assert_eq!(stats.views, Some(12345));
+        assert_eq!(stats.likes, Some(88));
+        assert_eq!(stats.reposts, Some(12));
+        assert_eq!(stats.replies, Some(5));
+        assert_eq!(stats.quotes, Some(3));
+        assert_eq!(stats.bookmarks, Some(19));
     }
 }
